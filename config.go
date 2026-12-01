@@ -9,6 +9,7 @@ import (
 
 type Config struct {
 	ClamdSocket        string
+	ClamAVDir          string
 	QuarantineDir      string
 	WorkerCount        int
 	Debug              bool
@@ -22,6 +23,7 @@ type Config struct {
 func LoadConfig() *Config {
 	cfg := &Config{}
 	flag.StringVar(&cfg.ClamdSocket, "clamd-socket", "/var/run/clamav/clamd.ctl", "Path to ClamAV Unix socket")
+	flag.StringVar(&cfg.ClamAVDir, "clamav-dir", "/var/lib/clamav", "Path to ClamAV database/data directory to trust (defaults to /var/lib/clamav)")
 	flag.StringVar(&cfg.QuarantineDir, "quarantine-dir", "/var/spool/clamav-quarantine", "Directory to store quarantined threats")
 	flag.IntVar(&cfg.WorkerCount, "workers", 16, "Number of worker goroutines (16-32 recommended)")
 	flag.BoolVar(&cfg.Debug, "debug", false, "Enable verbose debug logging")
@@ -31,8 +33,28 @@ func LoadConfig() *Config {
 	flag.StringVar(&cfg.TrustedPaths, "trusted-paths", "", "Comma-separated list of trusted paths to bypass scanning (e.g. '/my path,/usr,/mnt/')")
 	flag.Parse()
 
-	cfg.ParsedTrustedPaths = ParseTrustedPaths(cfg.TrustedPaths)
+	cfg.ParsedTrustedPaths = BuildTrustedPaths(cfg.TrustedPaths, cfg.ClamAVDir)
 	return cfg
+}
+
+// BuildTrustedPaths combines user-specified trusted paths and the ClamAV directory into a cleaned, deduplicated slice.
+func BuildTrustedPaths(trustedPathsInput, clamavDir string) []string {
+	paths := ParseTrustedPaths(trustedPathsInput)
+	trimmedClamAV := strings.TrimSpace(clamavDir)
+	if trimmedClamAV != "" {
+		cleanClamAV := filepath.Clean(trimmedClamAV)
+		found := false
+		for _, p := range paths {
+			if p == cleanClamAV {
+				found = true
+				break
+			}
+		}
+		if !found {
+			paths = append(paths, cleanClamAV)
+		}
+	}
+	return paths
 }
 
 // ParseTrustedPaths parses a comma-separated string of trusted paths, accounting for spaces and quotes.

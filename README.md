@@ -26,7 +26,7 @@ The key difference between this agent and `clamonacc` is being able to follow an
 ├── cache.go            # Strictly bounded LRU Cache and MountTracker
 ├── clamav.go           # Unix Socket SCM_RIGHTS FD streaming client
 ├── clamguard.service   # Systemd service unit definition
-├── config.go           # CLI flags (including -cache-size, -trusted-paths, -watch-path)
+├── config.go           # CLI flags (including -clamav-dir, -trusted-paths, -watch-path)
 ├── fanotify.go         # Blocker and Watchdog Fanotify API logic
 ├── install.sh          # Automated installer script
 ├── main.go             # Main loop, worker pool pipeline, signal handlers
@@ -177,6 +177,7 @@ sudo ./clamguard [flags]
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `-clamd-socket` | `/var/run/clamav/clamd.ctl` | Path to ClamAV Unix domain socket |
+| `-clamav-dir` | `/var/lib/clamav` | ClamAV database/data directory to trust |
 | `-quarantine-dir` | `/var/spool/clamav-quarantine` | Directory to store quarantined files |
 | `-workers` | `16` | Number of worker goroutines (16–32 recommended) |
 | `-cache-size` | `200000` | Maximum number of entries in the bounded LRU cache (~16.7 MB RAM) |

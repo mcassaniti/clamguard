@@ -99,8 +99,66 @@ func TestParseTrustedPaths(t *testing.T) {
 	}
 }
 
+func TestBuildTrustedPaths(t *testing.T) {
+	tests := []struct {
+		trustedPaths string
+		clamavDir    string
+		expected     []string
+	}{
+		{
+			trustedPaths: "",
+			clamavDir:    "/var/lib/clamav",
+			expected:     []string{"/var/lib/clamav"},
+		},
+		{
+			trustedPaths: "/my path,/usr",
+			clamavDir:    "/var/lib/clamav",
+			expected:     []string{"/my path", "/usr", "/var/lib/clamav"},
+		},
+		{
+			trustedPaths: "/my path,/var/lib/clamav",
+			clamavDir:    "/var/lib/clamav",
+			expected:     []string{"/my path", "/var/lib/clamav"},
+		},
+		{
+			trustedPaths: "/my path,/var/lib/clamav/",
+			clamavDir:    "/var/lib/clamav",
+			expected:     []string{"/my path", "/var/lib/clamav"},
+		},
+		{
+			trustedPaths: "/my path,/usr",
+			clamavDir:    "",
+			expected:     []string{"/my path", "/usr"},
+		},
+		{
+			trustedPaths: "",
+			clamavDir:    "",
+			expected:     nil,
+		},
+		{
+			trustedPaths: "  ",
+			clamavDir:    "  ",
+			expected:     nil,
+		},
+	}
+
+	for _, tt := range tests {
+		result := BuildTrustedPaths(tt.trustedPaths, tt.clamavDir)
+		if len(result) != len(tt.expected) {
+			t.Fatalf("BuildTrustedPaths(%q, %q) returned %d items (%v), expected %d (%v)",
+				tt.trustedPaths, tt.clamavDir, len(result), result, len(tt.expected), tt.expected)
+		}
+		for i := range result {
+			if result[i] != tt.expected[i] {
+				t.Errorf("BuildTrustedPaths(%q, %q)[%d] = %q; expected %q",
+					tt.trustedPaths, tt.clamavDir, i, result[i], tt.expected[i])
+			}
+		}
+	}
+}
+
 func TestIsTrustedPath(t *testing.T) {
-	trusted := ParseTrustedPaths("/my path,/usr,/mnt/")
+	trusted := BuildTrustedPaths("/my path,/usr,/mnt/", "/var/lib/clamav")
 
 	tests := []struct {
 		path     string
@@ -116,6 +174,10 @@ func TestIsTrustedPath(t *testing.T) {
 		{"/usr_backup/file.txt", false},
 		{"/mnt/usb/data.csv", true},
 		{"/mnt", true},
+		{"/var/lib/clamav/daily.cvd", true},
+		{"/var/lib/clamav/main.cvd", true},
+		{"/var/lib/clamav", true},
+		{"/var/lib/clamav_extra/file", false},
 		{"/var/log/syslog", false},
 		{"/home/user/document.pdf", false},
 	}
