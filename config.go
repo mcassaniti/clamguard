@@ -3,7 +3,11 @@ package main
 import (
 	"encoding/csv"
 	"flag"
+	"fmt"
+	"math"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +20,8 @@ type Config struct {
 	StubClamd          bool
 	WatchPath          string
 	CacheSize          int
+	MaxFileSize        string
+	MaxFileSizeBytes   int64
 	TrustedPaths       string
 	ParsedTrustedPaths []string
 }
@@ -30,11 +36,66 @@ func LoadConfig() *Config {
 	flag.BoolVar(&cfg.StubClamd, "stub-clamav", false, "Stub ClamAV scanning and always assume success")
 	flag.StringVar(&cfg.WatchPath, "watch-path", "/", "Interception path limit (defaults to root '/')")
 	flag.IntVar(&cfg.CacheSize, "cache-size", 200000, "Maximum number of entries in the LRU cache")
+	flag.StringVar(&cfg.MaxFileSize, "max-file-size", "100M", "Maximum file size to scan (e.g. 100M, 500K, 1G; 0 disables limit)")
 	flag.StringVar(&cfg.TrustedPaths, "trusted-paths", "", "Comma-separated list of trusted paths to bypass scanning (e.g. '/my path,/usr,/mnt/')")
 	flag.Parse()
 
+	maxBytes, err := ParseFileSize(cfg.MaxFileSize)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] Invalid -max-file-size %q: %v\n", cfg.MaxFileSize, err)
+		os.Exit(1)
+	}
+	cfg.MaxFileSizeBytes = maxBytes
 	cfg.ParsedTrustedPaths = BuildTrustedPaths(cfg.TrustedPaths, cfg.ClamAVDir)
 	return cfg
+}
+
+// ParseFileSize parses a human-readable size string (e.g. "100M", "512K", "1G", "0") into bytes.
+func ParseFileSize(input string) (int64, error) {
+	s := strings.TrimSpace(input)
+	if s == "" {
+		return 0, fmt.Errorf("file size cannot be empty")
+	}
+
+	splitIdx := 0
+	for splitIdx < len(s) && ((s[splitIdx] >= '0' && s[splitIdx] <= '9') || (splitIdx == 0 && (s[splitIdx] == '+' || s[splitIdx] == '-'))) {
+		splitIdx++
+	}
+	if splitIdx == 0 {
+		return 0, fmt.Errorf("missing numeric value in %q", input)
+	}
+
+	numStr := s[:splitIdx]
+	unit := strings.ToUpper(strings.TrimSpace(s[splitIdx:]))
+
+	val, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid numeric value %q: %w", numStr, err)
+	}
+	if val < 0 {
+		return 0, fmt.Errorf("file size cannot be negative: %q", input)
+	}
+
+	var multiplier int64
+	switch unit {
+	case "", "B":
+		multiplier = 1
+	case "K", "KB", "KIB":
+		multiplier = 1024
+	case "M", "MB", "MIB":
+		multiplier = 1024 * 1024
+	case "G", "GB", "GIB":
+		multiplier = 1024 * 1024 * 1024
+	case "T", "TB", "TIB":
+		multiplier = 1024 * 1024 * 1024 * 1024
+	default:
+		return 0, fmt.Errorf("unknown size unit %q", unit)
+	}
+
+	if val > math.MaxInt64/multiplier {
+		return 0, fmt.Errorf("file size overflows int64: %q", input)
+	}
+	return val * multiplier, nil
 }
 
 // BuildTrustedPaths combines user-specified trusted paths and the ClamAV directory into a cleaned, deduplicated slice.

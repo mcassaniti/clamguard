@@ -189,3 +189,76 @@ func TestIsTrustedPath(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFileSize(t *testing.T) {
+	tests := []struct {
+		input     string
+		expected  int64
+		expectErr bool
+	}{
+		{"0", 0, false},
+		{"0M", 0, false},
+		{"1024", 1024, false},
+		{"512B", 512, false},
+		{"10K", 10 * 1024, false},
+		{"10k", 10 * 1024, false},
+		{"10KB", 10 * 1024, false},
+		{"10KiB", 10 * 1024, false},
+		{"100M", 100 * 1024 * 1024, false},
+		{"100m", 100 * 1024 * 1024, false},
+		{"100MB", 100 * 1024 * 1024, false},
+		{"100MiB", 100 * 1024 * 1024, false},
+		{"2G", 2 * 1024 * 1024 * 1024, false},
+		{"1T", 1024 * 1024 * 1024 * 1024, false},
+		{" 100M ", 100 * 1024 * 1024, false},
+		{"", 0, true},
+		{"   ", 0, true},
+		{"-10M", 0, true},
+		{"M", 0, true},
+		{"100X", 0, true},
+		{"abc", 0, true},
+		{"999999999999T", 0, true},
+	}
+
+	for _, tt := range tests {
+		result, err := ParseFileSize(tt.input)
+		if tt.expectErr {
+			if err == nil {
+				t.Errorf("ParseFileSize(%q) expected error, got %d", tt.input, result)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ParseFileSize(%q) unexpected error: %v", tt.input, err)
+			continue
+		}
+		if result != tt.expected {
+			t.Errorf("ParseFileSize(%q) = %d; expected %d", tt.input, result, tt.expected)
+		}
+	}
+}
+
+func TestShouldSkipFileSize(t *testing.T) {
+	const limit100M = 100 * 1024 * 1024
+	tests := []struct {
+		fileSize int64
+		maxSize  int64
+		expected bool
+	}{
+		{0, limit100M, true},
+		{0, 0, true},
+		{1, limit100M, false},
+		{1024, limit100M, false},
+		{limit100M, limit100M, false},
+		{limit100M + 1, limit100M, true},
+		{limit100M + 1, 0, false},
+		{limit100M + 1, -1, false},
+	}
+
+	for _, tt := range tests {
+		result := shouldSkipFileSize(tt.fileSize, tt.maxSize)
+		if result != tt.expected {
+			t.Errorf("shouldSkipFileSize(%d, %d) = %v; expected %v", tt.fileSize, tt.maxSize, result, tt.expected)
+		}
+	}
+}

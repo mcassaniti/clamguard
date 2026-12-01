@@ -238,7 +238,22 @@ func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Conf
 		}
 	}
 
-	// 7. Caching State Check (bypass for FAN_CLOSE_WRITE)
+	// 7. File Size Filter (skip empty files and files exceeding max size)
+	if shouldSkipFileSize(stat.Size, cfg.MaxFileSizeBytes) {
+		if cfg.Debug {
+			if stat.Size <= 0 {
+				fmt.Printf("[DEBUG] Skipping empty file (%d bytes): %s\n", stat.Size, resolvedPath)
+			} else {
+				fmt.Printf("[DEBUG] Skipping file exceeding max size (%d > %d bytes): %s\n", stat.Size, cfg.MaxFileSizeBytes, resolvedPath)
+			}
+		}
+		if isPermEvent {
+			_ = WriteResponse(blockerFd, event.Fd, unix.FAN_ALLOW, responseLock)
+		}
+		return
+	}
+
+	// 8. Caching State Check (bypass for FAN_CLOSE_WRITE)
 	if (event.Mask&unix.FAN_CLOSE_WRITE) == 0 && cache.Get(stat.Dev, stat.Ino) {
 		if cfg.Debug {
 			fmt.Printf("[DEBUG] Cache hit (CLEAN): %s\n", resolvedPath)
@@ -249,7 +264,7 @@ func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Conf
 		return
 	}
 
-	// 8. Scanner Slow-Path (ClamAV Scan)
+	// 9. Scanner Slow-Path (ClamAV Scan)
 	if cfg.Debug {
 		fmt.Printf("[DEBUG] Cache miss. Scanning file: %s (PID: %d)\n", resolvedPath, event.Pid)
 	}
@@ -339,6 +354,13 @@ func errorsIsTimeout(err error) bool {
 		return true
 	}
 	return false
+}
+
+func shouldSkipFileSize(fileSize, maxSize int64) bool {
+	if fileSize <= 0 {
+		return true
+	}
+	return maxSize > 0 && fileSize > maxSize
 }
 
 func isInWatchPath(path, watchPath string) bool {
