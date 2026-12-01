@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net"
 	"os"
@@ -149,7 +150,17 @@ func TestScanFDThreatDetected(t *testing.T) {
 	defer os.Remove(tmpFile.Name())
 	defer tmpFile.Close()
 
-	_, _ = tmpFile.WriteString("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
+	b64Data, err := os.ReadFile(filepath.Join("testdata", "eicar.b64"))
+	if err != nil {
+		t.Fatalf("failed to read testdata/eicar.b64: %v", err)
+	}
+	eicarBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b64Data)))
+	if err != nil {
+		t.Fatalf("failed to decode base64 eicar: %v", err)
+	}
+	if _, err := tmpFile.Write(eicarBytes); err != nil {
+		t.Fatalf("failed to write decoded eicar to temp file: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

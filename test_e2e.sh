@@ -156,8 +156,12 @@ else
     log_fail "Scenario B: Clean file read was unexpectedly denied"
 fi
 
-# 2. Write EICAR test string to /tmp/test-edr/malware.com
-EICAR_STRING='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+# 2. Decode EICAR test fixture and write to /tmp/test-edr/malware.com
+EICAR_B64_FILE="${WORKSPACE_DIR}/testdata/eicar.b64"
+if [ ! -f "${EICAR_B64_FILE}" ]; then
+    log_fail "Scenario B: EICAR fixture file not found at ${EICAR_B64_FILE}"
+fi
+EICAR_STRING="$(base64 -d "${EICAR_B64_FILE}")"
 printf '%s' "${EICAR_STRING}" > "${TEST_DIR}/malware.com"
 
 # 3. Attempt to read malware.com

@@ -31,6 +31,7 @@ The key difference between this agent and `clamonacc` is being able to follow an
 ├── install.sh          # Automated installer script
 ├── main.go             # Main loop, worker pool pipeline, signal handlers
 ├── mitigation.go       # Quarantine copying, unlinking, chmod 000, D-Bus alerts
+├── testdata/           # Encoded test fixtures (e.g. eicar.b64)
 └── test_e2e.sh         # End-to-end automated verification script
 ```
 
