@@ -6,10 +6,130 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+// getUnixPeerPID retrieves the peer process ID from a connected Unix domain socket via SO_PEERCRED.
+func getUnixPeerPID(conn *net.UnixConn) int32 {
+	rawConn, err := conn.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var peerPID int32
+	_ = rawConn.Control(func(fd uintptr) {
+		ucred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		if err == nil && ucred != nil && ucred.Pid > 0 {
+			peerPID = ucred.Pid
+		}
+	})
+	return peerPID
+}
+
+// PingClamd sends a zPING command to clamd and verifies a PONG response.
+// On success, it returns clamd's PID (from SO_PEERCRED, or 0 if unavailable).
+func PingClamd(ctx context.Context, socketPath string) (int32, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to connect to clamd socket: %w", err)
+	}
+	defer conn.Close()
+
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return 0, errors.New("connection is not a UnixConn")
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = unixConn.SetDeadline(deadline)
+	}
+
+	if _, err := unixConn.Write([]byte("zPING\x00")); err != nil {
+		return 0, fmt.Errorf("failed to send zPING command: %w", err)
+	}
+
+	buf := make([]byte, 128)
+	n, err := unixConn.Read(buf)
+	if err != nil && err != io.EOF {
+		return 0, fmt.Errorf("failed to read PONG response: %w", err)
+	}
+
+	resp := strings.Trim(string(buf[:n]), "\x00\r\n ")
+	if resp != "PONG" {
+		return 0, fmt.Errorf("unexpected clamd ping response: %q", resp)
+	}
+
+	return getUnixPeerPID(unixConn), nil
+}
+
+// WaitForClamd polls clamd with zPING until it responds PONG or ctx is canceled/expired.
+// It returns the peer PID of clamd on success.
+func WaitForClamd(ctx context.Context, socketPath string, debug bool) (int32, error) {
+	const attemptTimeout = 2 * time.Second
+	const retryInterval = 500 * time.Millisecond
+
+	start := time.Now()
+	lastLog := time.Time{}
+
+	for {
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		pid, err := PingClamd(attemptCtx, socketPath)
+		cancel()
+		if err == nil {
+			return pid, nil
+		}
+
+		if ctx.Err() != nil {
+			return 0, fmt.Errorf("clamd not ready at %s after %s (last error: %v): %w",
+				socketPath, time.Since(start).Round(time.Millisecond), err, ctx.Err())
+		}
+
+		if debug || time.Since(lastLog) >= 10*time.Second {
+			fmt.Printf("[INFO] Waiting for clamd at %s to become ready (%v)...\n", socketPath, err)
+			lastLog = time.Now()
+		}
+
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, fmt.Errorf("clamd wait canceled: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+// isClamdExePath returns true if exePath refers to a trusted system clamd executable.
+func isClamdExePath(exePath string) bool {
+	clean := strings.TrimSuffix(strings.TrimSpace(exePath), " (deleted)")
+	clean = filepath.Clean(clean)
+	if filepath.Base(clean) != "clamd" {
+		return false
+	}
+	switch filepath.Dir(clean) {
+	case "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin":
+		return true
+	default:
+		return false
+	}
+}
+
+// isTrustedClamdProcess checks whether pid is running a trusted system clamd binary.
+func isTrustedClamdProcess(pid int32) bool {
+	if pid <= 0 {
+		return false
+	}
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false
+	}
+	return isClamdExePath(exe)
+}
 
 // ScanFD connects to clamd via Unix socket and sends the FD for scanning.
 // It returns (isClean, virusName, error).
@@ -27,6 +147,11 @@ func ScanFD(ctx context.Context, socketPath string, fd int) (bool, string, error
 		return false, "", errors.New("connection is not a UnixConn")
 	}
 
+	// Set deadline on the socket BEFORE writing or reading so stalled writes also time out
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = unixConn.SetDeadline(deadline)
+	}
+
 	// Reset the file offset to 0 so ClamAV reads from the beginning (critical for FAN_CLOSE_WRITE / append modes)
 	if _, err := unix.Seek(fd, 0, io.SeekStart); err != nil && err != unix.ESPIPE {
 		// Non-pipe files should be seekable; log or continue if not
@@ -42,11 +167,6 @@ func ScanFD(ctx context.Context, socketPath string, fd int) (bool, string, error
 	_, _, err = unixConn.WriteMsgUnix([]byte{0}, oob, nil)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to send FD: %w", err)
-	}
-
-	// Set a deadline on the socket for reading response if context has a deadline
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = unixConn.SetDeadline(deadline)
 	}
 
 	// Read the response from clamd

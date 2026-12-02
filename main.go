@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -86,59 +87,91 @@ func main() {
 		}
 	}()
 
-	// 4. Initialize Fanotify FDs
-	blockerFd, err := InitBlocker()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Println("Blocker Fanotify FD initialized.")
-
-	watchdogFd, err := InitWatchdog()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[WARN] Watchdog initialization failed: %v. Cache invalidation on detach will be disabled.\n", err)
-		watchdogFd = -1
-	} else {
-		fmt.Println("Watchdog Fanotify FD initialized.")
-	}
-
-	// 5. Setup Concurrency
-	eventChan := make(chan BlockerEvent, 5000)
-	var responseLock sync.Mutex
-	selfPid := int32(os.Getpid())
-
-	// 6. Graceful Shutdown Signal Handler
+	// 5. Setup Graceful Shutdown Signal Handler (also cancels startup clamd wait)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
+	startupCtx, cancelStartup := context.WithCancel(context.Background())
+	var blockerFd int = -1
+	var watchdogFd int = -1
+	var fdMu sync.Mutex
+
 	go func() {
 		sig := <-sigs
+		cancelStartup()
 		fmt.Printf("\nReceived signal %s, tearing down marks and exiting...\n", sig)
+		fdMu.Lock()
 		if blockerFd != -1 {
 			_ = unix.Close(blockerFd)
 		}
 		if watchdogFd != -1 {
 			_ = unix.Close(watchdogFd)
 		}
+		fdMu.Unlock()
 		os.Exit(0)
 	}()
 
-	// 7. Spawn Watchdog Reader (if watchdog is active)
+	// 6. Wait for clamd readiness BEFORE placing any blocking Fanotify marks
+	var clamdPid atomic.Int32
+	if !cfg.StubClamd {
+		waitCtx, cancelWait := context.WithTimeout(startupCtx, cfg.ClamdWaitTimeout)
+		pid, err := WaitForClamd(waitCtx, cfg.ClamdSocket, cfg.Debug)
+		cancelWait()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+			os.Exit(1)
+		}
+		if pid > 0 {
+			clamdPid.Store(pid)
+			fmt.Printf("ClamAV daemon ready (PID %d).\n", pid)
+		} else {
+			fmt.Println("ClamAV daemon ready.")
+		}
+	}
+
+	// 7. Initialize Fanotify FDs
+	bfd, err := InitBlocker()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ERROR] %v\n", err)
+		os.Exit(1)
+	}
+	fdMu.Lock()
+	blockerFd = bfd
+	fdMu.Unlock()
+	MarkMountPoints(blockerFd, mountTracker, cfg.WatchPath, cfg.Debug)
+	fmt.Println("Blocker Fanotify FD initialized.")
+
+	wfd, err := InitWatchdog()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[WARN] Watchdog initialization failed: %v. Cache invalidation on detach will be disabled.\n", err)
+	} else {
+		fdMu.Lock()
+		watchdogFd = wfd
+		fdMu.Unlock()
+		fmt.Println("Watchdog Fanotify FD initialized.")
+	}
+
+	// 8. Setup Concurrency
+	eventChan := make(chan BlockerEvent, 5000)
+	var responseLock sync.Mutex
+	selfPid := int32(os.Getpid())
+
+	// 9. Spawn Watchdog Reader (if watchdog is active)
 	if watchdogFd != -1 {
 		go ReadWatchdogEvents(watchdogFd, blockerFd, mountTracker, cache, cfg.WatchPath, cfg.Debug)
 	}
 
-	// 8. Spawn Blocker Reader
-	go ReadEvents(blockerFd, eventChan, cfg.Debug)
+	// 10. Spawn Blocker Reader
+	go ReadEvents(blockerFd, eventChan, selfPid, &clamdPid, &responseLock, cfg.Debug)
 
-	// 9. Spawn Worker Pool
+	// 11. Spawn Worker Pool
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.WorkerCount; i++ {
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
 			for event := range eventChan {
-				processEvent(event, blockerFd, cache, cfg, &responseLock, selfPid)
+				processEvent(event, blockerFd, cache, cfg, &responseLock, selfPid, &clamdPid)
 			}
 		}(i)
 	}
@@ -147,7 +180,7 @@ func main() {
 	wg.Wait()
 }
 
-func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Config, responseLock *sync.Mutex, selfPid int32) {
+func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Config, responseLock *sync.Mutex, selfPid int32, clamdPid *atomic.Int32) {
 	// 1. FD Lifecycle: Immediately close the event FD upon exit to avoid leaks
 	if event.Fd != unix.FAN_NOFD {
 		defer unix.Close(int(event.Fd))
@@ -155,8 +188,8 @@ func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Conf
 
 	isPermEvent := (event.Mask & (unix.FAN_OPEN_PERM | unix.FAN_OPEN_EXEC_PERM)) != 0
 
-	// 2. Self Filter: Ignore operations initiated by the daemon itself to prevent infinite loops
-	if event.Pid == selfPid {
+	// 2. Self & clamd Filter: Ignore operations initiated by clamguard or clamd to prevent deadlocks
+	if event.Pid == selfPid || (clamdPid != nil && clamdPid.Load() > 0 && event.Pid == clamdPid.Load()) {
 		if isPermEvent {
 			_ = WriteResponse(blockerFd, event.Fd, unix.FAN_ALLOW, responseLock)
 		}
@@ -265,6 +298,20 @@ func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Conf
 	}
 
 	// 9. Scanner Slow-Path (ClamAV Scan)
+	// Never forward clamd's own file opens back to clamd (protects against clamd restart/reload with a new PID)
+	if !cfg.StubClamd && isTrustedClamdProcess(event.Pid) {
+		if clamdPid != nil {
+			clamdPid.Store(event.Pid)
+		}
+		if cfg.Debug {
+			fmt.Printf("[DEBUG] Allowed trusted clamd process (PID %d): %s\n", event.Pid, resolvedPath)
+		}
+		if isPermEvent {
+			_ = WriteResponse(blockerFd, event.Fd, unix.FAN_ALLOW, responseLock)
+		}
+		return
+	}
+
 	if cfg.Debug {
 		fmt.Printf("[DEBUG] Cache miss. Scanning file: %s (PID: %d)\n", resolvedPath, event.Pid)
 	}

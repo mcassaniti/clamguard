@@ -204,3 +204,126 @@ func TestScanFDTimeout(t *testing.T) {
 		t.Fatalf("expected errorsIsTimeout to return true for err: %v", err)
 	}
 }
+
+func startMockPingClamd(t *testing.T, sockPath string, reply string) func() {
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
+	if err != nil {
+		t.Fatalf("failed to listen on unix socket: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		for {
+			conn, err := l.AcceptUnix()
+			if err != nil {
+				select {
+				case <-done:
+					return
+				default:
+					return
+				}
+			}
+			go func(c *net.UnixConn) {
+				defer c.Close()
+				buf := make([]byte, 128)
+				n, err := c.Read(buf)
+				if err != nil {
+					return
+				}
+				if strings.Contains(string(buf[:n]), "PING") {
+					_, _ = c.Write([]byte(reply))
+				}
+			}(conn)
+		}
+	}()
+
+	return func() {
+		close(done)
+		l.Close()
+	}
+}
+
+func TestPingClamd(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "clamd-ping.sock")
+	cleanup := startMockPingClamd(t, sockPath, "PONG\x00")
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	pid, err := PingClamd(ctx, sockPath)
+	if err != nil {
+		t.Fatalf("PingClamd failed: %v", err)
+	}
+	if pid != int32(os.Getpid()) {
+		t.Fatalf("expected peer PID %d, got %d", os.Getpid(), pid)
+	}
+}
+
+func TestWaitForClamdDelayedReady(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "clamd-delayed.sock")
+
+	// Start mock clamd slightly after WaitForClamd begins polling
+	var cleanup func()
+	cleanupReady := make(chan struct{})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cleanup = startMockPingClamd(t, sockPath, "PONG\x00")
+		close(cleanupReady)
+	}()
+	defer func() {
+		<-cleanupReady
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	pid, err := WaitForClamd(ctx, sockPath, false)
+	if err != nil {
+		t.Fatalf("WaitForClamd failed: %v", err)
+	}
+	if pid != int32(os.Getpid()) {
+		t.Fatalf("expected peer PID %d, got %d", os.Getpid(), pid)
+	}
+}
+
+func TestWaitForClamdTimeout(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "nonexistent.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	_, err := WaitForClamd(ctx, sockPath, false)
+	if err == nil {
+		t.Fatalf("expected WaitForClamd to fail when socket is unavailable")
+	}
+}
+
+func TestIsClamdExePath(t *testing.T) {
+	tests := []struct {
+		exePath  string
+		expected bool
+	}{
+		{"/usr/sbin/clamd", true},
+		{"/usr/bin/clamd", true},
+		{"/sbin/clamd", true},
+		{"/bin/clamd", true},
+		{"/usr/local/sbin/clamd", true},
+		{"/usr/sbin/clamd (deleted)", true},
+		{"/tmp/clamd", false},
+		{"/home/user/clamd", false},
+		{"/usr/sbin/clamscan", false},
+		{"/usr/sbin/evil", false},
+		{"", false},
+	}
+
+	for _, tt := range tests {
+		got := isClamdExePath(tt.exePath)
+		if got != tt.expected {
+			t.Errorf("isClamdExePath(%q) = %v; expected %v", tt.exePath, got, tt.expected)
+		}
+	}
+}

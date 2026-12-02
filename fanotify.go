@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -85,8 +86,30 @@ func InitWatchdog() (int, error) {
 	return fd, nil
 }
 
+// MarkMountPoints adds blocking fanotify filesystem marks to all scannable mount points
+// overlapping watchPath. Virtual, autofs, and FUSE filesystems are skipped.
+func MarkMountPoints(blockerFd int, mt *MountTracker, watchPath string, debug bool) {
+	if blockerFd == -1 || mt == nil {
+		return
+	}
+	for _, mp := range mt.GetScannableMountPoints() {
+		if isInWatchPath(mp, watchPath) || isInWatchPath(watchPath, mp) {
+			if err := unix.FanotifyMark(
+				blockerFd,
+				unix.FAN_MARK_ADD|unix.FAN_MARK_FILESYSTEM,
+				unix.FAN_OPEN_PERM|unix.FAN_OPEN_EXEC_PERM|unix.FAN_CLOSE_WRITE,
+				unix.AT_FDCWD,
+				mp,
+			); err != nil && debug {
+				fmt.Printf("[DEBUG] Skipping fanotify mark on %s: %v\n", mp, err)
+			}
+		}
+	}
+}
+
 // ReadEvents reads from the blocker FD and pushes to the channel.
-func ReadEvents(fanFd int, eventChan chan<- BlockerEvent, debug bool) {
+// Events from selfPid or clamdPid are answered inline immediately to prevent priority-inversion deadlocks.
+func ReadEvents(fanFd int, eventChan chan<- BlockerEvent, selfPid int32, clamdPid *atomic.Int32, responseLock *sync.Mutex, debug bool) {
 	var buf [4096]byte
 	for {
 		n, err := unix.Read(fanFd, buf[:])
@@ -117,6 +140,19 @@ func ReadEvents(fanFd int, eventChan chan<- BlockerEvent, debug bool) {
 			if metadata.Vers != unix.FANOTIFY_METADATA_VERSION {
 				if debug {
 					fmt.Printf("[DEBUG] version mismatch: got %d, expected %d\n", metadata.Vers, unix.FANOTIFY_METADATA_VERSION)
+				}
+				offset += eventLen
+				continue
+			}
+
+			// Fast inline bypass for self and clamd so they never stall behind queued events
+			isClamd := clamdPid != nil && clamdPid.Load() > 0 && metadata.Pid == clamdPid.Load()
+			if metadata.Pid == selfPid || isClamd {
+				if (metadata.Mask & (unix.FAN_OPEN_PERM | unix.FAN_OPEN_EXEC_PERM)) != 0 {
+					_ = WriteResponse(fanFd, metadata.Fd, unix.FAN_ALLOW, responseLock)
+				}
+				if metadata.Fd != unix.FAN_NOFD {
+					_ = unix.Close(int(metadata.Fd))
 				}
 				offset += eventLen
 				continue
@@ -168,25 +204,13 @@ func ReadWatchdogEvents(fanFd int, blockerFd int, mt *MountTracker, cache *FileC
 				continue
 			}
 
-			// If it's a mount attach event, refresh mounts and mark new filesystems on blocker
+			// If it's a mount attach event, refresh mounts and mark new scannable filesystems on blocker
 			if (metadata.Mask & optFAN_MNT_ATTACH) != 0 {
 				if debug {
 					fmt.Println("[DEBUG] Watchdog detected mount attachment")
 				}
 				_ = mt.UpdateFromMountinfo()
-				if blockerFd != -1 {
-					for _, mp := range mt.GetMountPoints() {
-						if isInWatchPath(mp, watchPath) || isInWatchPath(watchPath, mp) {
-							_ = unix.FanotifyMark(
-								blockerFd,
-								unix.FAN_MARK_ADD|unix.FAN_MARK_FILESYSTEM,
-								unix.FAN_OPEN_PERM|unix.FAN_OPEN_EXEC_PERM|unix.FAN_CLOSE_WRITE,
-								unix.AT_FDCWD,
-								mp,
-							)
-						}
-					}
-				}
+				MarkMountPoints(blockerFd, mt, watchPath, debug)
 			}
 
 			// If it's a mount detach event, extract the mount ID

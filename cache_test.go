@@ -160,6 +160,122 @@ func TestMountTracker(t *testing.T) {
 	}
 }
 
+func TestIsScannableFSType(t *testing.T) {
+	tests := []struct {
+		fsType   string
+		expected bool
+	}{
+		{"xfs", true},
+		{"ext4", true},
+		{"btrfs", true},
+		{"overlay", true},
+		{"tmpfs", true},
+		{"vfat", true},
+		{"squashfs", true},
+		{"proc", false},
+		{"sysfs", false},
+		{"devtmpfs", false},
+		{"devpts", false},
+		{"autofs", false},
+		{"cgroup2", false},
+		{"nsfs", false},
+		{"bpf", false},
+		{"debugfs", false},
+		{"tracefs", false},
+		{"fuse", false},
+		{"fuseblk", false},
+		{"fusectl", false},
+		{"fuse.portal", false},
+		{"fuse.gvfsd-fuse", false},
+		{"", false},
+	}
+
+	for _, tt := range tests {
+		got := isScannableFSType(tt.fsType)
+		if got != tt.expected {
+			t.Errorf("isScannableFSType(%q) = %v; expected %v", tt.fsType, got, tt.expected)
+		}
+	}
+}
+
+func TestParseMountinfoLine(t *testing.T) {
+	tests := []struct {
+		line       string
+		ok         bool
+		mountPoint string
+		fsType     string
+		mountID    uint64
+	}{
+		{
+			line:       "61 1 252:1 / / rw,nodev,relatime shared:1 - xfs /dev/mapper/root rw,inode64",
+			ok:         true,
+			mountPoint: "/",
+			fsType:     "xfs",
+			mountID:    61,
+		},
+		{
+			line:       "120 36 0:66 / /run/user/60102/doc rw,nosuid,nodev shared:45 - fuse.portal portal rw,user_id=60102",
+			ok:         true,
+			mountPoint: "/run/user/60102/doc",
+			fsType:     "fuse.portal",
+			mountID:    120,
+		},
+		{
+			line:       "99 61 8:1 / /mnt/my\\040drive rw shared:9 - vfat /dev/sda1 rw",
+			ok:         true,
+			mountPoint: "/mnt/my drive",
+			fsType:     "vfat",
+			mountID:    99,
+		},
+		{
+			line:       "74 61 0:27 / /proc rw,nosuid,nodev,noexec,relatime shared:21 - proc proc rw",
+			ok:         true,
+			mountPoint: "/proc",
+			fsType:     "proc",
+			mountID:    74,
+		},
+		{
+			line: "malformed line without separator",
+			ok:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		entry, ok := parseMountinfoLine(tt.line)
+		if ok != tt.ok {
+			t.Fatalf("parseMountinfoLine(%q) ok = %v; expected %v", tt.line, ok, tt.ok)
+		}
+		if !ok {
+			continue
+		}
+		if entry.MountPoint != tt.mountPoint || entry.FSType != tt.fsType || entry.MountID != tt.mountID {
+			t.Errorf("parseMountinfoLine(%q) = %+v; expected mountPoint=%q fsType=%q mountID=%d",
+				tt.line, entry, tt.mountPoint, tt.fsType, tt.mountID)
+		}
+	}
+}
+
+func TestMountTrackerScannableExcludesVirtualFS(t *testing.T) {
+	mt := NewMountTracker()
+	if err := mt.UpdateFromMountinfo(); err != nil {
+		t.Fatalf("UpdateFromMountinfo failed: %v", err)
+	}
+
+	scannable := mt.GetScannableMountPoints()
+	hasRoot := false
+	for _, mp := range scannable {
+		if mp == "/" {
+			hasRoot = true
+		}
+		if mp == "/proc" || mp == "/sys" || mp == "/dev" {
+			t.Errorf("virtual filesystem mount %q should be excluded from GetScannableMountPoints()", mp)
+		}
+	}
+	if !hasRoot {
+		t.Errorf("expected '/' to be present in GetScannableMountPoints()")
+	}
+}
+
 func TestCacheMemoryFootprint(t *testing.T) {
 	runtime.GC()
 	var m1, m2 runtime.MemStats

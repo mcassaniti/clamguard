@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
 	ClamdSocket        string
+	ClamdWaitTimeout   time.Duration
 	ClamAVDir          string
 	QuarantineDir      string
 	WorkerCount        int
@@ -29,6 +31,7 @@ type Config struct {
 func LoadConfig() *Config {
 	cfg := &Config{}
 	flag.StringVar(&cfg.ClamdSocket, "clamd-socket", "/var/run/clamav/clamd.ctl", "Path to ClamAV Unix socket")
+	flag.DurationVar(&cfg.ClamdWaitTimeout, "clamd-wait-timeout", 120*time.Second, "Maximum time to wait for clamd to answer PING at startup")
 	flag.StringVar(&cfg.ClamAVDir, "clamav-dir", "/var/lib/clamav", "Path to ClamAV database/data directory to trust (defaults to /var/lib/clamav)")
 	flag.StringVar(&cfg.QuarantineDir, "quarantine-dir", "/var/spool/clamav-quarantine", "Directory to store quarantined threats")
 	flag.IntVar(&cfg.WorkerCount, "workers", 16, "Number of worker goroutines (16-32 recommended)")

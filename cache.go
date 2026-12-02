@@ -159,17 +159,134 @@ func (c *FileCache) PurgeMount(dev uint64) {
 
 const STATX_MNT_ID_UNIQUE = 0x00004000
 
+// excludedFSTypes lists virtual, kernel pseudo, automounter, and FUSE filesystems
+// that must never receive blocking FAN_OPEN_PERM marks (to prevent FUSE/kernel
+// deadlocks and scanning kernel pseudo-files like /proc and /sys).
+var excludedFSTypes = map[string]bool{
+	"autofs":      true,
+	"binfmt_misc": true,
+	"bpf":         true,
+	"cgroup":      true,
+	"cgroup2":     true,
+	"configfs":    true,
+	"debugfs":     true,
+	"devpts":      true,
+	"devtmpfs":    true,
+	"efivarfs":    true,
+	"fuse":        true,
+	"fuseblk":     true,
+	"fusectl":     true,
+	"hugetlbfs":   true,
+	"mqueue":      true,
+	"nfsd":        true,
+	"nsfs":        true,
+	"proc":        true,
+	"pstore":      true,
+	"rpc_pipefs":  true,
+	"securityfs":  true,
+	"selinuxfs":   true,
+	"smackfs":     true,
+	"sysfs":       true,
+	"tracefs":     true,
+}
+
+// isScannableFSType returns true if the filesystem type is safe to mark with blocking fanotify.
+func isScannableFSType(fsType string) bool {
+	if fsType == "" {
+		return false
+	}
+	if excludedFSTypes[fsType] {
+		return false
+	}
+	if strings.HasPrefix(fsType, "fuse.") {
+		return false
+	}
+	return true
+}
+
+type mountInfoEntry struct {
+	MountID    uint64
+	Dev        uint64
+	MountPoint string
+	FSType     string
+}
+
+func unescapeMountPath(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if val, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(val))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// parseMountinfoLine parses a single line from /proc/self/mountinfo.
+func parseMountinfoLine(line string) (mountInfoEntry, bool) {
+	parts := strings.Fields(line)
+	if len(parts) < 7 {
+		return mountInfoEntry{}, false
+	}
+	// 1st field: mount ID
+	mountID, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return mountInfoEntry{}, false
+	}
+	// 3rd field: major:minor
+	devParts := strings.Split(parts[2], ":")
+	if len(devParts) != 2 {
+		return mountInfoEntry{}, false
+	}
+	major, err1 := strconv.ParseUint(devParts[0], 10, 32)
+	minor, err2 := strconv.ParseUint(devParts[1], 10, 32)
+	if err1 != nil || err2 != nil {
+		return mountInfoEntry{}, false
+	}
+	dev := unix.Mkdev(uint32(major), uint32(minor))
+	mountPoint := unescapeMountPath(parts[4])
+
+	// Locate the "-" separator to extract the filesystem type
+	sepIdx := -1
+	for i := 6; i < len(parts); i++ {
+		if parts[i] == "-" {
+			sepIdx = i
+			break
+		}
+	}
+	if sepIdx == -1 || sepIdx+1 >= len(parts) {
+		return mountInfoEntry{}, false
+	}
+
+	return mountInfoEntry{
+		MountID:    mountID,
+		Dev:        dev,
+		MountPoint: mountPoint,
+		FSType:     parts[sepIdx+1],
+	}, true
+}
+
 // MountTracker tracks mount_id to dev_t mappings parsed from /proc/self/mountinfo.
 type MountTracker struct {
 	mu          sync.RWMutex
 	mounts      map[uint64]uint64 // mount_id -> dev_t
 	mountPoints map[uint64]string // mount_id -> mount_point
+	fsTypes     map[uint64]string // mount_id -> fs_type
 }
 
 func NewMountTracker() *MountTracker {
 	return &MountTracker{
 		mounts:      make(map[uint64]uint64),
 		mountPoints: make(map[uint64]string),
+		fsTypes:     make(map[uint64]string),
 	}
 }
 
@@ -183,41 +300,36 @@ func (mt *MountTracker) UpdateFromMountinfo() error {
 	}
 	defer file.Close()
 
+	activeMountPoints := make(map[uint64]string)
+	activeFSTypes := make(map[uint64]string)
+
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.Fields(line)
-		if len(parts) < 5 {
+		entry, ok := parseMountinfoLine(scanner.Text())
+		if !ok {
 			continue
 		}
-		// 1st field: mount ID
-		mountID, err := strconv.ParseUint(parts[0], 10, 64)
-		if err != nil {
-			continue
-		}
-		// 3rd field: major:minor
-		devStr := parts[2]
-		devParts := strings.Split(devStr, ":")
-		if len(devParts) != 2 {
-			continue
-		}
-		major, err1 := strconv.ParseUint(devParts[0], 10, 32)
-		minor, err2 := strconv.ParseUint(devParts[1], 10, 32)
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		dev := unix.Mkdev(uint32(major), uint32(minor))
-		mountPoint := parts[4]
 
-		mt.mounts[mountID] = dev
-		mt.mountPoints[mountID] = mountPoint
+		mt.mounts[entry.MountID] = entry.Dev
+		activeMountPoints[entry.MountID] = entry.MountPoint
+		activeFSTypes[entry.MountID] = entry.FSType
 
-		// Also query statx for 64-bit unique mount ID if possible
-		var statx unix.Statx_t
-		if err := unix.Statx(unix.AT_FDCWD, mountPoint, 0, STATX_MNT_ID_UNIQUE, &statx); err == nil && statx.Mnt_id != 0 {
-			mt.mounts[statx.Mnt_id] = dev
+		// Only query statx on scannable filesystems (avoid triggering autofs or blocking on FUSE)
+		if isScannableFSType(entry.FSType) {
+			var statx unix.Statx_t
+			if err := unix.Statx(
+				unix.AT_FDCWD,
+				entry.MountPoint,
+				unix.AT_NO_AUTOMOUNT|unix.AT_SYMLINK_NOFOLLOW,
+				STATX_MNT_ID_UNIQUE,
+				&statx,
+			); err == nil && statx.Mnt_id != 0 {
+				mt.mounts[statx.Mnt_id] = entry.Dev
+			}
 		}
 	}
+	mt.mountPoints = activeMountPoints
+	mt.fsTypes = activeFSTypes
 	return scanner.Err()
 }
 
@@ -229,6 +341,7 @@ func (mt *MountTracker) ResolveAndRemove(mountID uint64) (uint64, bool) {
 	if ok {
 		delete(mt.mounts, mountID)
 		delete(mt.mountPoints, mountID)
+		delete(mt.fsTypes, mountID)
 	}
 	return dev, ok
 }
@@ -239,6 +352,26 @@ func (mt *MountTracker) GetMountPoints() []string {
 
 	pts := make([]string, 0, len(mt.mountPoints))
 	for _, p := range mt.mountPoints {
+		pts = append(pts, p)
+	}
+	return pts
+}
+
+// GetScannableMountPoints returns unique mount points whose filesystem type is safe for blocking fanotify.
+func (mt *MountTracker) GetScannableMountPoints() []string {
+	mt.mu.RLock()
+	defer mt.mu.RUnlock()
+
+	seen := make(map[string]struct{}, len(mt.mountPoints))
+	pts := make([]string, 0, len(mt.mountPoints))
+	for id, p := range mt.mountPoints {
+		if !isScannableFSType(mt.fsTypes[id]) {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
 		pts = append(pts, p)
 	}
 	return pts
