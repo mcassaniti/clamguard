@@ -69,8 +69,8 @@ func QuarantineAndMitigate(eventFd int, resolvedPath string, virusName string, q
 		return fmt.Errorf("failed to chmod 000 on quarantined file: %w", err)
 	}
 
-	// 4. Unlink (delete) the original threat file
-	if err := os.Remove(resolvedPath); err != nil {
+	// 4. Unlink (delete) the original threat file (ignore ErrNotExist if already removed)
+	if err := os.Remove(resolvedPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to unlink original threat file %s: %w", resolvedPath, err)
 	}
 

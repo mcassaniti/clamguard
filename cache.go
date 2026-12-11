@@ -180,6 +180,8 @@ var excludedFSTypes = map[string]bool{
 	"mqueue":      true,
 	"nfsd":        true,
 	"nsfs":        true,
+	"overlay":     true,
+	"overlayfs":   true,
 	"proc":        true,
 	"pstore":      true,
 	"rpc_pipefs":  true,

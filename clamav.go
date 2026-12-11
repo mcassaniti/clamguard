@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 )
 
 // getUnixPeerPID retrieves the peer process ID from a connected Unix domain socket via SO_PEERCRED.
+// Returns 0 if unavailable or if the socket is owned by PID 1 (systemd socket activation).
 func getUnixPeerPID(conn *net.UnixConn) int32 {
 	rawConn, err := conn.SyscallConn()
 	if err != nil {
@@ -23,11 +25,33 @@ func getUnixPeerPID(conn *net.UnixConn) int32 {
 	var peerPID int32
 	_ = rawConn.Control(func(fd uintptr) {
 		ucred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		if err == nil && ucred != nil && ucred.Pid > 0 {
+		if err == nil && ucred != nil && ucred.Pid > 1 {
 			peerPID = ucred.Pid
 		}
 	})
 	return peerPID
+}
+
+// findClamdPID scans /proc to find the PID of a running trusted clamd binary.
+// Used as a fallback when clamd is socket-activated by systemd (SO_PEERCRED returns PID 1).
+func findClamdPID() int32 {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pidNum, err := strconv.Atoi(entry.Name())
+		if err != nil || pidNum <= 1 {
+			continue
+		}
+		if isTrustedClamdProcess(int32(pidNum)) {
+			return int32(pidNum)
+		}
+	}
+	return 0
 }
 
 // PingClamd sends a zPING command to clamd and verifies a PONG response.
@@ -81,6 +105,9 @@ func WaitForClamd(ctx context.Context, socketPath string, debug bool) (int32, er
 		pid, err := PingClamd(attemptCtx, socketPath)
 		cancel()
 		if err == nil {
+			if pid <= 1 {
+				pid = findClamdPID()
+			}
 			return pid, nil
 		}
 

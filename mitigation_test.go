@@ -57,3 +57,39 @@ func TestQuarantineAndMitigate(t *testing.T) {
 		t.Fatalf("quarantined content mismatch: got %q, expected %q", string(content), payload)
 	}
 }
+
+func TestQuarantineAndMitigateAlreadyUnlinked(t *testing.T) {
+	tempDir := t.TempDir()
+	quarantineDir := filepath.Join(tempDir, "quarantine")
+	sourcePath := filepath.Join(tempDir, "ephemeral.tmp")
+
+	payload := "DUMMY_VIRUS_PAYLOAD_ALREADY_UNLINKED"
+	if err := os.WriteFile(sourcePath, []byte(payload), 0644); err != nil {
+		t.Fatalf("failed to create source file: %v", err)
+	}
+
+	f, err := os.OpenFile(sourcePath, os.O_RDWR, 0644)
+	if err != nil {
+		t.Fatalf("failed to open source file: %v", err)
+	}
+	defer f.Close()
+
+	// Simulate the creating process unlinking the temp file before mitigation runs
+	if err := os.Remove(sourcePath); err != nil {
+		t.Fatalf("failed to pre-remove source file: %v", err)
+	}
+
+	if err := QuarantineAndMitigate(int(f.Fd()), sourcePath, "EICAR-Test-Signature", quarantineDir); err != nil {
+		t.Fatalf("QuarantineAndMitigate should succeed when original file is already unlinked: %v", err)
+	}
+
+	expectedQuarantinePath := filepath.Join(quarantineDir, "ephemeral.tmp.quarantine")
+	_ = os.Chmod(expectedQuarantinePath, 0400)
+	content, err := os.ReadFile(expectedQuarantinePath)
+	if err != nil {
+		t.Fatalf("failed to read quarantined file: %v", err)
+	}
+	if string(content) != payload {
+		t.Fatalf("quarantined content mismatch: got %q, expected %q", string(content), payload)
+	}
+}
