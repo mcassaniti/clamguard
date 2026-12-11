@@ -1,5 +1,5 @@
 [Unit]
-Description=Clamguard EDR Daemon
+Description=Clamguard On-Access Scanner Daemon
 Documentation=https://github.com/mcassaniti/clamguard
 After=network.target local-fs.target clamav-daemon.service
 Wants=clamav-daemon.service

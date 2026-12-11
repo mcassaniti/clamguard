@@ -33,7 +33,7 @@ log_step() {
 
 WORKSPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DAEMON_BIN="${WORKSPACE_DIR}/clamguard"
-TEST_DIR="/tmp/test-edr"
+TEST_DIR="/tmp/test-clamguard"
 QUARANTINE_DIR="/var/spool/clamav-quarantine"
 CLAMD_SOCKET="/var/run/clamav/clamd.ctl"
 LOG_DIR="/tmp/test-logs"
@@ -63,10 +63,10 @@ mkdir -p "${TEST_DIR}" "${QUARANTINE_DIR}"
 
 SCENARIO_A_LOG="${LOG_DIR}/scenario_a.log"
 "${DAEMON_BIN}" -watch-path "${TEST_DIR}" -stub-clamav -debug > "${SCENARIO_A_LOG}" 2>&1 &
-EDR_PID=$!
+CLAMGUARD_PID=$!
 sleep 1
 
-if ! kill -0 "${EDR_PID}" 2>/dev/null; then
+if ! kill -0 "${CLAMGUARD_PID}" 2>/dev/null; then
     cat "${SCENARIO_A_LOG}"
     log_fail "Clamguard failed to start in Scenario A"
 fi
@@ -87,8 +87,8 @@ if [ "${READ2}" != "initial clean payload" ]; then
 fi
 
 # Graceful termination
-kill -TERM "${EDR_PID}"
-wait "${EDR_PID}" 2>/dev/null || true
+kill -TERM "${CLAMGUARD_PID}"
+wait "${CLAMGUARD_PID}" 2>/dev/null || true
 
 # Assertions from logs
 if grep -q "Cache miss. Scanning file: ${TEST_DIR}/clean_stub.txt" "${SCENARIO_A_LOG}"; then
@@ -139,10 +139,10 @@ fi
 
 SCENARIO_B_LOG="${LOG_DIR}/scenario_b.log"
 "${DAEMON_BIN}" -watch-path "${TEST_DIR}" -debug > "${SCENARIO_B_LOG}" 2>&1 &
-EDR_PID=$!
+CLAMGUARD_PID=$!
 sleep 1
 
-if ! kill -0 "${EDR_PID}" 2>/dev/null; then
+if ! kill -0 "${CLAMGUARD_PID}" 2>/dev/null; then
     cat "${SCENARIO_B_LOG}"
     log_fail "Clamguard failed to start in Scenario B"
 fi
@@ -156,7 +156,7 @@ else
     log_fail "Scenario B: Clean file read was unexpectedly denied"
 fi
 
-# 2. Decode EICAR test fixture and write to /tmp/test-edr/malware.com
+# 2. Decode EICAR test fixture and write to /tmp/test-clamguard/malware.com
 EICAR_B64_FILE="${WORKSPACE_DIR}/testdata/eicar.b64"
 if [ ! -f "${EICAR_B64_FILE}" ]; then
     log_fail "Scenario B: EICAR fixture file not found at ${EICAR_B64_FILE}"
@@ -209,8 +209,8 @@ else
 fi
 
 # Graceful termination
-kill -TERM "${EDR_PID}"
-wait "${EDR_PID}" 2>/dev/null || true
+kill -TERM "${CLAMGUARD_PID}"
+wait "${CLAMGUARD_PID}" 2>/dev/null || true
 kill -TERM "${CLAMD_PID}" 2>/dev/null || true
 wait "${CLAMD_PID}" 2>/dev/null || true
 
@@ -223,10 +223,10 @@ mkdir -p "${TEST_DIR}/mnt" "${QUARANTINE_DIR}"
 
 SCENARIO_C_LOG="${LOG_DIR}/scenario_c.log"
 "${DAEMON_BIN}" -watch-path "${TEST_DIR}" -stub-clamav -debug > "${SCENARIO_C_LOG}" 2>&1 &
-EDR_PID=$!
+CLAMGUARD_PID=$!
 sleep 1
 
-if ! kill -0 "${EDR_PID}" 2>/dev/null; then
+if ! kill -0 "${CLAMGUARD_PID}" 2>/dev/null; then
     cat "${SCENARIO_C_LOG}"
     log_fail "Clamguard failed to start in Scenario C"
 fi
@@ -251,8 +251,8 @@ umount "${TEST_DIR}/mnt"
 sleep 1
 
 # Graceful termination
-kill -TERM "${EDR_PID}"
-wait "${EDR_PID}" 2>/dev/null || true
+kill -TERM "${CLAMGUARD_PID}"
+wait "${CLAMGUARD_PID}" 2>/dev/null || true
 
 # 4. Assertions from logs
 if grep -q "Watchdog detected detachment of mount ID:" "${SCENARIO_C_LOG}"; then

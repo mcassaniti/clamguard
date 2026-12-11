@@ -1,6 +1,6 @@
-# Clamguard - ClamAV EDR
+# Clamguard - ClamAV On-Access Scanner
 
-A lightweight, high-performance Endpoint Detection and Response (EDR) daemon for Linux systems. It utilizes the Linux **Fanotify API** to synchronously intercept file operations, filter noise, remember successful scans for unmodified files, and stream scanning to a local ClamAV daemon (`clamd`).
+A lightweight, high-performance on-access scanner and quarantine daemon for Linux systems. It utilizes the Linux **Fanotify API** to synchronously intercept file operations, filter noise, remember successful scans for unmodified files, and stream scanning to a local ClamAV daemon (`clamd`).
 
 The key difference between this agent and `clamonacc` is being able to follow and traverse mount points under the watched path. For example, if watching `/` and using docker containers, those containers are also properly scanned. This is not the case with `clamonacc`.
 
@@ -102,13 +102,13 @@ ls -la /var/run/clamav/clamd.ctl
 
 ### 3. Recommended ClamAV Configuration (`/etc/clamav/clamd.conf`)
 
-Verify the following directives in `/etc/clamav/clamd.conf` for optimal performance with the EDR daemon:
+Verify the following directives in `/etc/clamav/clamd.conf` for optimal performance with Clamguard:
 
 | Directive | Recommended Value | Description |
 | :--- | :--- | :--- |
 | `LocalSocket` | `/var/run/clamav/clamd.ctl` | Unix domain socket path matching the daemon's `-clamd-socket` flag |
 | `LocalSocketMode` | `660` or `666` | File permissions on the socket |
-| `MaxThreads` | `16` (or `20`–`32`) | Worker thread count matching the EDR worker pool to prevent socket queuing |
+| `MaxThreads` | `16` (or `20`–`32`) | Worker thread count matching the Clamguard worker pool to prevent socket queuing |
 | `MaxScanSize` | `100M` | Maximum total bytes scanned per file |
 | `MaxFileSize` | `100M` | Maximum individual file size scanned |
 | `StreamMaxLength` | `100M` | Maximum stream data size |
@@ -190,7 +190,7 @@ sudo ./clamguard [flags]
 | `-trusted-paths` | *(none)* | Paths to bypass; comma-separated and/or repeatable (e.g. `"/my path,/usr"`) |
 | `-debug` | `false` | Enable verbose debug logging |
 | `-stub-clamav` | `false` | Stub ClamAV scanning (always assume clean) |
-| `-watch-path` | `/` | Restrict EDR actions/scanning to files under this directory subtree |
+| `-watch-path` | `/` | Restrict on-access scanning to files under this directory subtree |
 
 ---
 
@@ -200,28 +200,28 @@ sudo ./clamguard [flags]
 sequenceDiagram
     participant App as Application Process
     participant Kernel as Linux Kernel (Fanotify)
-    participant EDR as Clamguard (EDR)
+    participant CG as Clamguard
     participant ClamAV as ClamAV (clamd)
 
     App->>Kernel: Open/Execute File
-    Kernel->>EDR: Intercepts & sends Event (FD, PID, Mask)
-    Note over EDR: Check PID (ignore self)
-    Note over EDR: Resolve path & check (trusted path or cache)
+    Kernel->>CG: Intercepts & sends Event (FD, PID, Mask)
+    Note over CG: Check PID (ignore self & clamd)
+    Note over CG: Resolve path & check (trusted path, size, or cache)
     alt Cache Hit (CLEAN)
-        EDR->>Kernel: Respond FAN_ALLOW
+        CG->>Kernel: Respond FAN_ALLOW
         Kernel->>App: Allow Access
     else Cache Miss (Scan Required)
-        EDR->>ClamAV: Pass FD via SCM_RIGHTS (zFILDES)
-        ClamAV->>EDR: Scan Verdict
+        CG->>ClamAV: Pass FD via SCM_RIGHTS (zFILDES)
+        ClamAV->>CG: Scan Verdict
         alt Clean
-            EDR->>Kernel: Respond FAN_ALLOW
+            CG->>Kernel: Respond FAN_ALLOW
             Kernel->>App: Allow Access
-            Note over EDR: Store (dev, ino) in LRU Cache
+            Note over CG: Store (dev, ino) in LRU Cache
         else Threat Detected
-            EDR->>Kernel: Respond FAN_DENY
+            CG->>Kernel: Respond FAN_DENY
             Kernel->>App: Access Denied (Operation not permitted)
-            Note over EDR: Copy to quarantine, Chmod 000, Unlink original
-            Note over EDR: Send D-Bus Desktop Notification
+            Note over CG: Copy to quarantine, Chmod 000, Unlink original
+            Note over CG: Send D-Bus Desktop Notification
         end
     end
 ```
