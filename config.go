@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/csv"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,8 +15,10 @@ import (
 )
 
 type Config struct {
+	ClamdConf          string
 	ClamdSocket        string
 	ClamdWaitTimeout   time.Duration
+	ScanTimeout        time.Duration
 	WatchdogTimeout    time.Duration
 	ClamAVDir          string
 	QuarantineDir      string
@@ -27,6 +31,22 @@ type Config struct {
 	MaxFileSizeBytes   int64
 	TrustedPaths       string
 	ParsedTrustedPaths []string
+}
+
+// ClamdConfValues holds relevant settings parsed from clamd.conf.
+type ClamdConfValues struct {
+	Path              string
+	LocalSocket       string
+	DatabaseDirectory string
+	MaxFileSize       string
+	MaxScanTime       time.Duration
+	ReadTimeout       time.Duration
+}
+
+var defaultClamdConfPaths = []string{
+	"/etc/clamav/clamd.conf",
+	"/etc/clamd.d/scan.conf",
+	"/etc/clamd.conf",
 }
 
 type trustedPathsFlag []string
@@ -43,9 +63,11 @@ func (f *trustedPathsFlag) Set(value string) error {
 func LoadConfig() *Config {
 	cfg := &Config{}
 	var trustedFlags trustedPathsFlag
+	flag.StringVar(&cfg.ClamdConf, "clamd-conf", "", "Path to clamd.conf to inherit defaults from (auto-detected if empty)")
 	flag.StringVar(&cfg.ClamdSocket, "clamd-socket", "/var/run/clamav/clamd.ctl", "Path to ClamAV Unix socket")
 	flag.DurationVar(&cfg.ClamdWaitTimeout, "clamd-wait-timeout", 120*time.Second, "Maximum time to wait for clamd to answer PING at startup")
-	flag.DurationVar(&cfg.WatchdogTimeout, "watchdog-timeout", 10*time.Second, "Global self-watchdog timeout before terminating clamguard on stall (0 disables)")
+	flag.DurationVar(&cfg.ScanTimeout, "scan-timeout", 30*time.Second, "Per-file ClamAV scan timeout (defaults to clamd.conf MaxScanTime if configured)")
+	flag.DurationVar(&cfg.WatchdogTimeout, "watchdog-timeout", 10*time.Second, "Global self-watchdog probe timeout before terminating on stall (0 disables)")
 	flag.StringVar(&cfg.ClamAVDir, "clamav-dir", "/var/lib/clamav", "Path to ClamAV database/data directory to trust (defaults to /var/lib/clamav)")
 	flag.StringVar(&cfg.QuarantineDir, "quarantine-dir", "/var/spool/clamav-quarantine", "Directory to store quarantined threats")
 	flag.IntVar(&cfg.WorkerCount, "workers", 16, "Number of worker goroutines (16-32 recommended)")
@@ -57,6 +79,18 @@ func LoadConfig() *Config {
 	flag.Var(&trustedFlags, "trusted-paths", "Trusted paths to bypass scanning; may be comma-separated and/or repeated (e.g. '/my path,/usr,/mnt/')")
 	flag.Parse()
 
+	explicitFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		explicitFlags[f.Name] = true
+	})
+
+	if clamdVals, ok := LoadClamdConf(cfg.ClamdConf); ok {
+		cfg.ClamdConf = clamdVals.Path
+		applyClamdConfDefaults(cfg, explicitFlags, clamdVals)
+		fmt.Printf("Loaded ClamAV defaults from %s (scan-timeout: %s, max-file-size: %s, clamd-socket: %s, clamav-dir: %s).\n",
+			clamdVals.Path, cfg.ScanTimeout, cfg.MaxFileSize, cfg.ClamdSocket, cfg.ClamAVDir)
+	}
+
 	maxBytes, err := ParseFileSize(cfg.MaxFileSize)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] Invalid -max-file-size %q: %v\n", cfg.MaxFileSize, err)
@@ -66,6 +100,82 @@ func LoadConfig() *Config {
 	cfg.TrustedPaths = trustedFlags.String()
 	cfg.ParsedTrustedPaths = BuildTrustedPathsFromList(trustedFlags, cfg.ClamAVDir)
 	return cfg
+}
+
+// LoadClamdConf loads settings from explicitPath if provided, or probes standard distro locations.
+func LoadClamdConf(explicitPath string) (ClamdConfValues, bool) {
+	candidates := defaultClamdConfPaths
+	if strings.TrimSpace(explicitPath) != "" {
+		candidates = []string{strings.TrimSpace(explicitPath)}
+	}
+	for _, p := range candidates {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		vals := ParseClamdConf(f)
+		_ = f.Close()
+		vals.Path = p
+		return vals, true
+	}
+	return ClamdConfValues{}, false
+}
+
+// ParseClamdConf extracts relevant ClamAV daemon settings from a clamd.conf reader.
+func ParseClamdConf(r io.Reader) ClamdConfValues {
+	var vals ClamdConfValues
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		key := strings.ToLower(fields[0])
+		val := strings.Trim(strings.Join(fields[1:], " "), `"'`)
+		switch key {
+		case "localsocket":
+			vals.LocalSocket = val
+		case "databasedirectory":
+			vals.DatabaseDirectory = val
+		case "maxfilesize":
+			vals.MaxFileSize = val
+		case "maxscantime":
+			if ms, err := strconv.ParseInt(val, 10, 64); err == nil && ms > 0 {
+				vals.MaxScanTime = time.Duration(ms) * time.Millisecond
+			}
+		case "readtimeout":
+			if sec, err := strconv.ParseInt(val, 10, 64); err == nil && sec > 0 {
+				vals.ReadTimeout = time.Duration(sec) * time.Second
+			}
+		}
+	}
+	return vals
+}
+
+// applyClamdConfDefaults applies clamd.conf settings to cfg for flags not explicitly set on the CLI.
+func applyClamdConfDefaults(cfg *Config, explicitFlags map[string]bool, vals ClamdConfValues) {
+	if !explicitFlags["clamd-socket"] && vals.LocalSocket != "" {
+		cfg.ClamdSocket = vals.LocalSocket
+	}
+	if !explicitFlags["clamav-dir"] && vals.DatabaseDirectory != "" {
+		cfg.ClamAVDir = vals.DatabaseDirectory
+	}
+	if !explicitFlags["max-file-size"] && vals.MaxFileSize != "" {
+		if _, err := ParseFileSize(vals.MaxFileSize); err == nil {
+			cfg.MaxFileSize = vals.MaxFileSize
+		}
+	}
+	if !explicitFlags["scan-timeout"] {
+		if vals.MaxScanTime > 0 {
+			cfg.ScanTimeout = vals.MaxScanTime
+		} else if vals.ReadTimeout > 0 {
+			cfg.ScanTimeout = vals.ReadTimeout
+		}
+	}
 }
 
 // ParseFileSize parses a human-readable size string (e.g. "100M", "512K", "1G", "0") into bytes.

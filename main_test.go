@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"net"
+	"strings"
 	"testing"
+	"time"
 )
 
 type dummyTimeoutError struct{}
@@ -279,5 +281,86 @@ func TestShouldSkipFileSize(t *testing.T) {
 		if result != tt.expected {
 			t.Errorf("shouldSkipFileSize(%d, %d) = %v; expected %v", tt.fileSize, tt.maxSize, result, tt.expected)
 		}
+	}
+}
+
+func TestParseClamdConf(t *testing.T) {
+	sample := `
+# Comment line
+LocalSocket /run/clamav/custom.ctl
+DatabaseDirectory /srv/clamav/db
+MaxFileSize 25M
+MaxScanTime 120000
+ReadTimeout 180
+`
+	vals := ParseClamdConf(strings.NewReader(sample))
+	if vals.LocalSocket != "/run/clamav/custom.ctl" {
+		t.Errorf("LocalSocket = %q; expected /run/clamav/custom.ctl", vals.LocalSocket)
+	}
+	if vals.DatabaseDirectory != "/srv/clamav/db" {
+		t.Errorf("DatabaseDirectory = %q; expected /srv/clamav/db", vals.DatabaseDirectory)
+	}
+	if vals.MaxFileSize != "25M" {
+		t.Errorf("MaxFileSize = %q; expected 25M", vals.MaxFileSize)
+	}
+	if vals.MaxScanTime != 120*time.Second {
+		t.Errorf("MaxScanTime = %s; expected 2m0s", vals.MaxScanTime)
+	}
+	if vals.ReadTimeout != 180*time.Second {
+		t.Errorf("ReadTimeout = %s; expected 3m0s", vals.ReadTimeout)
+	}
+}
+
+func TestApplyClamdConfDefaults(t *testing.T) {
+	vals := ClamdConfValues{
+		LocalSocket:       "/run/clamav/custom.ctl",
+		DatabaseDirectory: "/srv/clamav/db",
+		MaxFileSize:       "50M",
+		MaxScanTime:       90 * time.Second,
+		ReadTimeout:       180 * time.Second,
+	}
+
+	// No explicit CLI flags -> inherit all from clamd.conf
+	cfg := &Config{
+		ClamdSocket: "/var/run/clamav/clamd.ctl",
+		ClamAVDir:   "/var/lib/clamav",
+		MaxFileSize: "100M",
+		ScanTimeout: 30 * time.Second,
+	}
+	applyClamdConfDefaults(cfg, map[string]bool{}, vals)
+	if cfg.ClamdSocket != "/run/clamav/custom.ctl" ||
+		cfg.ClamAVDir != "/srv/clamav/db" ||
+		cfg.MaxFileSize != "50M" ||
+		cfg.ScanTimeout != 90*time.Second {
+		t.Fatalf("expected clamd.conf defaults to apply, got %+v", cfg)
+	}
+
+	// Explicit CLI flags must override clamd.conf
+	cfgOverride := &Config{
+		ClamdSocket: "/explicit/clamd.ctl",
+		ClamAVDir:   "/explicit/clamav",
+		MaxFileSize: "10M",
+		ScanTimeout: 15 * time.Second,
+	}
+	explicit := map[string]bool{
+		"clamd-socket":  true,
+		"clamav-dir":    true,
+		"max-file-size": true,
+		"scan-timeout":  true,
+	}
+	applyClamdConfDefaults(cfgOverride, explicit, vals)
+	if cfgOverride.ClamdSocket != "/explicit/clamd.ctl" ||
+		cfgOverride.ClamAVDir != "/explicit/clamav" ||
+		cfgOverride.MaxFileSize != "10M" ||
+		cfgOverride.ScanTimeout != 15*time.Second {
+		t.Fatalf("expected explicit CLI flags to win over clamd.conf, got %+v", cfgOverride)
+	}
+
+	// Fallback to ReadTimeout when MaxScanTime is 0
+	valsNoScanTime := ClamdConfValues{ReadTimeout: 180 * time.Second}
+	cfgFallback := &Config{ScanTimeout: 30 * time.Second}
+	applyClamdConfDefaults(cfgFallback, map[string]bool{}, valsNoScanTime)
+	if cfgFallback.ScanTimeout != 180*time.Second {
+		t.Fatalf("expected ReadTimeout fallback 3m0s, got %s", cfgFallback.ScanTimeout)
 	}
 }

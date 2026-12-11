@@ -54,13 +54,14 @@ func probeFileOpen(probePath string) error {
 // goroutine (no filesystem syscalls) to immediately terminate clamguard and
 // release all kernel-blocked processes.
 type GlobalWatchdog struct {
-	Timeout     time.Duration
-	ProbeFn     func() error
-	QueueLenFn  func() int
-	ProcessedFn func() uint64
-	NotifyFn    func(string) error
-	OnTrip      func(reason string)
-	Debug       bool
+	Timeout      time.Duration // Max allowed stall for the active fanotify probe
+	QueueTimeout time.Duration // Max allowed stall with 0 workers making progress (defaults to Timeout)
+	ProbeFn      func() error
+	QueueLenFn   func() int
+	ProcessedFn  func() uint64
+	NotifyFn     func(string) error
+	OnTrip       func(reason string)
+	Debug        bool
 }
 
 // Start launches the probe and pure-memory monitor goroutines.
@@ -68,6 +69,11 @@ type GlobalWatchdog struct {
 func (w *GlobalWatchdog) Start(ctx context.Context) {
 	if w.Timeout <= 0 {
 		return
+	}
+
+	queueTimeout := w.QueueTimeout
+	if queueTimeout <= 0 {
+		queueTimeout = w.Timeout
 	}
 
 	probeInterval := w.Timeout / 3
@@ -156,11 +162,11 @@ func (w *GlobalWatchdog) Start(ctx context.Context) {
 						queueHealthy.Store(true)
 					} else {
 						queueAge := now.Sub(lastQueueOK)
-						if queueAge > w.Timeout/2 {
+						if queueAge > queueTimeout/2 {
 							queueHealthy.Store(false)
 						}
-						if queueAge > w.Timeout {
-							reason := fmt.Sprintf("worker pool stalled for %s with %d queued events (limit: %s)", queueAge.Round(time.Millisecond), qLen, w.Timeout)
+						if queueAge > queueTimeout {
+							reason := fmt.Sprintf("0 workers made progress for %s with %d queued events (limit: %s)", queueAge.Round(time.Millisecond), qLen, queueTimeout)
 							if w.OnTrip != nil {
 								w.OnTrip(reason)
 							}

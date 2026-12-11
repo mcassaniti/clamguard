@@ -125,10 +125,45 @@ func TestGlobalWatchdogTripsOnStalledQueue(t *testing.T) {
 
 	select {
 	case reason := <-trippedCh:
-		if !strings.Contains(reason, "worker pool stalled") {
+		if !strings.Contains(reason, "0 workers made progress") {
 			t.Fatalf("unexpected trip reason: %q", reason)
 		}
 	case <-time.After(1 * time.Second):
 		t.Fatalf("watchdog did not trip on stalled worker queue")
+	}
+}
+
+func TestGlobalWatchdogSeparateQueueTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	trippedCh := make(chan string, 1)
+	gw := &GlobalWatchdog{
+		Timeout:      120 * time.Millisecond,
+		QueueTimeout: 350 * time.Millisecond,
+		ProbeFn:      func() error { return nil },
+		QueueLenFn:   func() int { return 5 },
+		ProcessedFn:  func() uint64 { return 10 },
+		OnTrip: func(reason string) {
+			select {
+			case trippedCh <- reason:
+			default:
+			}
+		},
+	}
+	start := time.Now()
+	gw.Start(ctx)
+
+	select {
+	case reason := <-trippedCh:
+		elapsed := time.Since(start)
+		if elapsed < 300*time.Millisecond {
+			t.Fatalf("watchdog tripped too early (%s < 300ms): %s", elapsed, reason)
+		}
+		if !strings.Contains(reason, "0 workers made progress") {
+			t.Fatalf("unexpected trip reason: %q", reason)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("watchdog did not trip after QueueTimeout")
 	}
 }

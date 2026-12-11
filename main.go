@@ -191,13 +191,18 @@ func main() {
 		if probePath != "" {
 			probeFn = func() error { return probeFileOpen(probePath) }
 		}
+		queueTimeout := cfg.ScanTimeout + 5*time.Second
+		if queueTimeout < cfg.WatchdogTimeout {
+			queueTimeout = cfg.WatchdogTimeout
+		}
 		gw := &GlobalWatchdog{
-			Timeout:     cfg.WatchdogTimeout,
-			ProbeFn:     probeFn,
-			QueueLenFn:  func() int { return len(eventChan) },
-			ProcessedFn: func() uint64 { return eventsProcessed.Load() },
-			NotifyFn:    sdNotify,
-			Debug:       cfg.Debug,
+			Timeout:      cfg.WatchdogTimeout,
+			QueueTimeout: queueTimeout,
+			ProbeFn:      probeFn,
+			QueueLenFn:   func() int { return len(eventChan) },
+			ProcessedFn:  func() uint64 { return eventsProcessed.Load() },
+			NotifyFn:     sdNotify,
+			Debug:        cfg.Debug,
 			OnTrip: func(reason string) {
 				fmt.Fprintf(os.Stderr, "[FATAL] Global watchdog triggered: %s — tearing down fanotify and exiting!\n", reason)
 				fdMu.Lock()
@@ -214,7 +219,7 @@ func main() {
 			},
 		}
 		gw.Start(startupCtx)
-		fmt.Printf("Global watchdog active (timeout: %s).\n", cfg.WatchdogTimeout)
+		fmt.Printf("Global watchdog active (probe timeout: %s, worker stall timeout: %s).\n", cfg.WatchdogTimeout, queueTimeout)
 	}
 
 	_ = sdNotify("READY=1")
@@ -358,8 +363,12 @@ func processEvent(event BlockerEvent, blockerFd int, cache *FileCache, cfg *Conf
 		fmt.Printf("[DEBUG] Cache miss. Scanning file: %s (PID: %d)\n", resolvedPath, event.Pid)
 	}
 
-	// Setup 5-second timeout context for ClamAV socket scan
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Setup per-file timeout context for ClamAV socket scan (matches clamd.conf MaxScanTime or -scan-timeout)
+	scanTimeout := cfg.ScanTimeout
+	if scanTimeout <= 0 {
+		scanTimeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
 	defer cancel()
 
 	var isClean bool
