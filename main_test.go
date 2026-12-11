@@ -157,6 +157,25 @@ func TestBuildTrustedPaths(t *testing.T) {
 	}
 }
 
+func TestBuildTrustedPathsFromList(t *testing.T) {
+	var f trustedPathsFlag
+	_ = f.Set("/usr")
+	_ = f.Set("/var/log/journal,/mnt/")
+	_ = f.Set("/usr/")
+
+	result := BuildTrustedPathsFromList(f, "/var/lib/clamav")
+	expected := []string{"/usr", "/var/log/journal", "/mnt", "/var/lib/clamav"}
+	if len(result) != len(expected) {
+		t.Fatalf("BuildTrustedPathsFromList returned %d items (%v), expected %d (%v)",
+			len(result), result, len(expected), expected)
+	}
+	for i := range expected {
+		if result[i] != expected[i] {
+			t.Errorf("result[%d] = %q; expected %q", i, result[i], expected[i])
+		}
+	}
+}
+
 func TestIsTrustedPath(t *testing.T) {
 	trusted := BuildTrustedPaths("/my path,/usr,/mnt/", "/var/lib/clamav")
 

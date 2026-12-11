@@ -29,8 +29,20 @@ type Config struct {
 	ParsedTrustedPaths []string
 }
 
+type trustedPathsFlag []string
+
+func (f *trustedPathsFlag) String() string {
+	return strings.Join(*f, ",")
+}
+
+func (f *trustedPathsFlag) Set(value string) error {
+	*f = append(*f, value)
+	return nil
+}
+
 func LoadConfig() *Config {
 	cfg := &Config{}
+	var trustedFlags trustedPathsFlag
 	flag.StringVar(&cfg.ClamdSocket, "clamd-socket", "/var/run/clamav/clamd.ctl", "Path to ClamAV Unix socket")
 	flag.DurationVar(&cfg.ClamdWaitTimeout, "clamd-wait-timeout", 120*time.Second, "Maximum time to wait for clamd to answer PING at startup")
 	flag.DurationVar(&cfg.WatchdogTimeout, "watchdog-timeout", 10*time.Second, "Global self-watchdog timeout before terminating clamguard on stall (0 disables)")
@@ -42,7 +54,7 @@ func LoadConfig() *Config {
 	flag.StringVar(&cfg.WatchPath, "watch-path", "/", "Interception path limit (defaults to root '/')")
 	flag.IntVar(&cfg.CacheSize, "cache-size", 200000, "Maximum number of entries in the LRU cache")
 	flag.StringVar(&cfg.MaxFileSize, "max-file-size", "100M", "Maximum file size to scan (e.g. 100M, 500K, 1G; 0 disables limit)")
-	flag.StringVar(&cfg.TrustedPaths, "trusted-paths", "", "Comma-separated list of trusted paths to bypass scanning (e.g. '/my path,/usr,/mnt/')")
+	flag.Var(&trustedFlags, "trusted-paths", "Trusted paths to bypass scanning; may be comma-separated and/or repeated (e.g. '/my path,/usr,/mnt/')")
 	flag.Parse()
 
 	maxBytes, err := ParseFileSize(cfg.MaxFileSize)
@@ -51,7 +63,8 @@ func LoadConfig() *Config {
 		os.Exit(1)
 	}
 	cfg.MaxFileSizeBytes = maxBytes
-	cfg.ParsedTrustedPaths = BuildTrustedPaths(cfg.TrustedPaths, cfg.ClamAVDir)
+	cfg.TrustedPaths = trustedFlags.String()
+	cfg.ParsedTrustedPaths = BuildTrustedPathsFromList(trustedFlags, cfg.ClamAVDir)
 	return cfg
 }
 
@@ -103,22 +116,32 @@ func ParseFileSize(input string) (int64, error) {
 	return val * multiplier, nil
 }
 
-// BuildTrustedPaths combines user-specified trusted paths and the ClamAV directory into a cleaned, deduplicated slice.
+// BuildTrustedPaths combines a comma-separated trusted paths string and the ClamAV directory into a cleaned, deduplicated slice.
 func BuildTrustedPaths(trustedPathsInput, clamavDir string) []string {
-	paths := ParseTrustedPaths(trustedPathsInput)
+	return BuildTrustedPathsFromList([]string{trustedPathsInput}, clamavDir)
+}
+
+// BuildTrustedPathsFromList combines one or more trusted path flag values (each optionally comma-separated)
+// and the ClamAV directory into a cleaned, deduplicated slice.
+func BuildTrustedPathsFromList(trustedPathsInputs []string, clamavDir string) []string {
+	var paths []string
+	seen := make(map[string]struct{})
+	addUnique := func(p string) {
+		if _, exists := seen[p]; !exists {
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+	}
+
+	for _, input := range trustedPathsInputs {
+		for _, p := range ParseTrustedPaths(input) {
+			addUnique(p)
+		}
+	}
+
 	trimmedClamAV := strings.TrimSpace(clamavDir)
 	if trimmedClamAV != "" {
-		cleanClamAV := filepath.Clean(trimmedClamAV)
-		found := false
-		for _, p := range paths {
-			if p == cleanClamAV {
-				found = true
-				break
-			}
-		}
-		if !found {
-			paths = append(paths, cleanClamAV)
-		}
+		addUnique(filepath.Clean(trimmedClamAV))
 	}
 	return paths
 }

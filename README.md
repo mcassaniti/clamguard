@@ -185,7 +185,7 @@ sudo ./clamguard [flags]
 | `-workers` | `16` | Number of worker goroutines (16–32 recommended) |
 | `-cache-size` | `200000` | Maximum number of entries in the bounded LRU cache (~16.7 MB RAM) |
 | `-max-file-size` | `100M` | Maximum file size to scan (e.g. `100M`, `500K`, `1G`; `0` disables limit) |
-| `-trusted-paths` | *(none)* | Comma-separated list of paths to bypass (e.g. `"/my path,/usr,/mnt/"`) |
+| `-trusted-paths` | *(none)* | Paths to bypass; comma-separated and/or repeatable (e.g. `"/my path,/usr"`) |
 | `-debug` | `false` | Enable verbose debug logging |
 | `-stub-clamav` | `false` | Stub ClamAV scanning (always assume clean) |
 | `-watch-path` | `/` | Restrict EDR actions/scanning to files under this directory subtree |
