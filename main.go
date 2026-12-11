@@ -63,6 +63,13 @@ func main() {
 		fmt.Printf("[DEBUG] Quarantine directory initialized: %s (mode 0700)\n", cfg.QuarantineDir)
 	}
 
+	// Create watchdog probe file before enabling blocking fanotify marks
+	probePath := filepath.Join(cfg.QuarantineDir, ".watchdog-probe")
+	if err := os.WriteFile(probePath, []byte("ok\n"), 0600); err != nil {
+		fmt.Fprintf(os.Stderr, "[WARN] Failed to create watchdog probe file %s: %v\n", probePath, err)
+		probePath = ""
+	}
+
 	// 4. Initialize Cache & Mount Tracker
 	cache := NewBoundedFileCache(cfg.CacheSize)
 	mountTracker := NewMountTracker()
@@ -165,6 +172,7 @@ func main() {
 	go ReadEvents(blockerFd, eventChan, selfPid, &clamdPid, &responseLock, cfg.Debug)
 
 	// 11. Spawn Worker Pool
+	var eventsProcessed atomic.Uint64
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.WorkerCount; i++ {
 		wg.Add(1)
@@ -172,10 +180,44 @@ func main() {
 			defer wg.Done()
 			for event := range eventChan {
 				processEvent(event, blockerFd, cache, cfg, &responseLock, selfPid, &clamdPid)
+				eventsProcessed.Add(1)
 			}
 		}(i)
 	}
 
+	// 12. Start Global Watchdog & notify systemd READY=1
+	if cfg.WatchdogTimeout > 0 {
+		var probeFn func() error
+		if probePath != "" {
+			probeFn = func() error { return probeFileOpen(probePath) }
+		}
+		gw := &GlobalWatchdog{
+			Timeout:     cfg.WatchdogTimeout,
+			ProbeFn:     probeFn,
+			QueueLenFn:  func() int { return len(eventChan) },
+			ProcessedFn: func() uint64 { return eventsProcessed.Load() },
+			NotifyFn:    sdNotify,
+			Debug:       cfg.Debug,
+			OnTrip: func(reason string) {
+				fmt.Fprintf(os.Stderr, "[FATAL] Global watchdog triggered: %s — tearing down fanotify and exiting!\n", reason)
+				fdMu.Lock()
+				if blockerFd != -1 {
+					_ = unix.Close(blockerFd)
+					blockerFd = -1
+				}
+				if watchdogFd != -1 {
+					_ = unix.Close(watchdogFd)
+					watchdogFd = -1
+				}
+				fdMu.Unlock()
+				os.Exit(WatchdogExitCode)
+			},
+		}
+		gw.Start(startupCtx)
+		fmt.Printf("Global watchdog active (timeout: %s).\n", cfg.WatchdogTimeout)
+	}
+
+	_ = sdNotify("READY=1")
 	fmt.Printf("Clamguard fully operational with %d workers.\n", cfg.WorkerCount)
 	wg.Wait()
 }

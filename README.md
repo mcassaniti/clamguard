@@ -179,6 +179,7 @@ sudo ./clamguard [flags]
 | :--- | :--- | :--- |
 | `-clamd-socket` | `/var/run/clamav/clamd.ctl` | Path to ClamAV Unix domain socket |
 | `-clamd-wait-timeout` | `2m0s` | Maximum time to wait for `clamd` to answer `PING` at startup |
+| `-watchdog-timeout` | `10s` | Global self-watchdog timeout before terminating on stall (`0` disables) |
 | `-clamav-dir` | `/var/lib/clamav` | ClamAV database/data directory to trust |
 | `-quarantine-dir` | `/var/spool/clamav-quarantine` | Directory to store quarantined files |
 | `-workers` | `16` | Number of worker goroutines (16–32 recommended) |

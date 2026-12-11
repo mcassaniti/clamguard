@@ -5,10 +5,14 @@ After=network.target local-fs.target clamav-daemon.service
 Wants=clamav-daemon.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 ExecStart=<BIN_PATH>
+TimeoutStartSec=150s
+WatchdogSec=15s
 Restart=on-failure
 RestartSec=3s
+RestartPreventExitStatus=2 SIGABRT
 
 # Graceful termination (allows unblocking waiting processes and unmarking filesystems)
 KillMode=process
