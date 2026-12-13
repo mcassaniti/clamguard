@@ -116,7 +116,7 @@ func WaitForClamd(ctx context.Context, socketPath string, debug bool) (int32, er
 				socketPath, time.Since(start).Round(time.Millisecond), err, ctx.Err())
 		}
 
-		if debug || time.Since(lastLog) >= 10*time.Second {
+		if debug || lastLog.IsZero() || time.Since(lastLog) >= 10*time.Second {
 			fmt.Printf("[INFO] Waiting for clamd at %s to become ready (%v)...\n", socketPath, err)
 			lastLog = time.Now()
 		}

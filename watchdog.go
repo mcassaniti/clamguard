@@ -92,8 +92,16 @@ func (w *GlobalWatchdog) Start(ctx context.Context) {
 		monitorInterval = 25 * time.Millisecond
 	}
 
+	// Capture Go's monotonic clock reference (CLOCK_MONOTONIC on Linux).
+	// Unlike UnixNano() wall-clock timestamps, CLOCK_MONOTONIC pauses during
+	// system suspend/sleep and is unaffected by NTP/wall-clock jumps.
+	startTime := time.Now()
+	monotonicNanos := func() int64 {
+		return int64(time.Since(startTime))
+	}
+
 	var lastProbeOK atomic.Int64
-	lastProbeOK.Store(time.Now().UnixNano())
+	lastProbeOK.Store(monotonicNanos())
 
 	var queueHealthy atomic.Bool
 	queueHealthy.Store(true)
@@ -116,7 +124,7 @@ func (w *GlobalWatchdog) Start(ctx context.Context) {
 						continue
 					}
 				}
-				lastProbeOK.Store(time.Now().UnixNano())
+				lastProbeOK.Store(monotonicNanos())
 				if queueHealthy.Load() && w.NotifyFn != nil {
 					_ = w.NotifyFn("WATCHDOG=1")
 				}
@@ -142,8 +150,8 @@ func (w *GlobalWatchdog) Start(ctx context.Context) {
 			case <-ticker.C:
 				now := time.Now()
 
-				// Check active probe freshness
-				probeAge := now.Sub(time.Unix(0, lastProbeOK.Load()))
+				// Check active probe freshness using monotonic elapsed time
+				probeAge := time.Duration(monotonicNanos() - lastProbeOK.Load())
 				if probeAge > w.Timeout {
 					reason := fmt.Sprintf("fanotify probe stalled for %s (limit: %s)", probeAge.Round(time.Millisecond), w.Timeout)
 					if w.OnTrip != nil {

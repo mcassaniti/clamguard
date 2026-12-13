@@ -3,6 +3,8 @@ Description=Clamguard On-Access Scanner Daemon
 Documentation=https://github.com/mcassaniti/clamguard
 After=network.target local-fs.target clamav-daemon.service
 Wants=clamav-daemon.service
+StartLimitIntervalSec=60s
+StartLimitBurst=3
 
 [Service]
 Type=notify
@@ -12,7 +14,6 @@ TimeoutStartSec=150s
 WatchdogSec=15s
 Restart=on-failure
 RestartSec=3s
-RestartPreventExitStatus=2 SIGABRT
 
 # Graceful termination (allows unblocking waiting processes and unmarking filesystems)
 KillMode=process
