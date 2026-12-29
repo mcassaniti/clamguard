@@ -43,6 +43,8 @@ type ClamdConfValues struct {
 	ReadTimeout       time.Duration
 }
 
+const EnvTrustedPaths = "CLAMGUARD_TRUSTED_PATHS"
+
 var defaultClamdConfPaths = []string{
 	"/etc/clamav/clamd.conf",
 	"/etc/clamd.d/scan.conf",
@@ -76,7 +78,7 @@ func LoadConfig() *Config {
 	flag.StringVar(&cfg.WatchPath, "watch-path", "/", "Interception path limit (defaults to root '/')")
 	flag.IntVar(&cfg.CacheSize, "cache-size", 200000, "Maximum number of entries in the LRU cache")
 	flag.StringVar(&cfg.MaxFileSize, "max-file-size", "100M", "Maximum file size to scan (e.g. 100M, 500K, 1G; 0 disables limit)")
-	flag.Var(&trustedFlags, "trusted-paths", "Trusted paths to bypass scanning; may be comma-separated and/or repeated (e.g. '/my path,/usr,/mnt/')")
+	flag.Var(&trustedFlags, "trusted-paths", "Trusted paths to bypass scanning; may be comma-separated and/or repeated, and also read from "+EnvTrustedPaths)
 	flag.Parse()
 
 	explicitFlags := make(map[string]bool)
@@ -97,8 +99,14 @@ func LoadConfig() *Config {
 		os.Exit(1)
 	}
 	cfg.MaxFileSizeBytes = maxBytes
-	cfg.TrustedPaths = trustedFlags.String()
-	cfg.ParsedTrustedPaths = BuildTrustedPathsFromList(trustedFlags, cfg.ClamAVDir)
+
+	var trustedInputs []string
+	if envTrusted := strings.TrimSpace(os.Getenv(EnvTrustedPaths)); envTrusted != "" {
+		trustedInputs = append(trustedInputs, envTrusted)
+	}
+	trustedInputs = append(trustedInputs, trustedFlags...)
+	cfg.TrustedPaths = strings.Join(trustedInputs, ",")
+	cfg.ParsedTrustedPaths = BuildTrustedPathsFromList(trustedInputs, cfg.ClamAVDir)
 	return cfg
 }
 

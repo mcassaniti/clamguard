@@ -9,6 +9,7 @@ StartLimitBurst=3
 [Service]
 Type=notify
 NotifyAccess=main
+EnvironmentFile=-/etc/default/clamguard
 ExecStart=<BIN_PATH>
 TimeoutStartSec=150s
 WatchdogSec=15s
