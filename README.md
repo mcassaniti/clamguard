@@ -25,12 +25,14 @@ The key difference between this agent and `clamonacc` is being able to follow an
 .
 ├── cache.go            # Strictly bounded LRU Cache and MountTracker
 ├── clamav.go           # Unix Socket SCM_RIGHTS FD streaming client
+├── clamguard.apparmor  # AppArmor confinement profile for Clamguard
 ├── clamguard.service   # Systemd service unit definition
 ├── config.go           # CLI flags (including -clamav-dir, -trusted-paths, -watch-path)
 ├── fanotify.go         # Blocker and Watchdog Fanotify API logic
 ├── install.sh          # Automated installer script
 ├── main.go             # Main loop, worker pool pipeline, signal handlers
 ├── mitigation.go       # Quarantine copying, unlinking, chmod 000, D-Bus alerts
+├── setup-clamav.sh     # Idempotent ClamAV AppArmor configuration script
 ├── testdata/           # Encoded test fixtures (e.g. eicar.b64)
 └── test_e2e.sh         # End-to-end automated verification script
 ```
@@ -115,6 +117,33 @@ Verify the following directives in `/etc/clamav/clamd.conf` for optimal performa
 | `ReadTimeout` | `180` | Engine read timeout |
 
 *After editing `/etc/clamav/clamd.conf`, restart the service: `sudo systemctl restart clamav-daemon` (or distribution equivalent).*
+
+### 4. AppArmor Configuration (Ubuntu / Debian / openSUSE)
+
+On systems with AppArmor enabled, `clamd` must be permitted to read file
+descriptors passed by Clamguard via `zFILDES` (`SCM_RIGHTS`), including
+files accessed across mount namespaces (such as containers or bind mounts).
+Without these changes, AppArmor will deny `clamd` access to disconnected or
+unlisted paths and can stall on-access scanning during boot.
+
+Run the provided helper script to configure `clamd`'s AppArmor profile and
+reload the service idempotently:
+
+```bash
+sudo ./setup-clamav.sh
+```
+
+Alternatively, review [`setup-clamav.sh`](setup-clamav.sh) and apply the
+relevant AppArmor changes for your distribution manually.
+
+#### Clamguard AppArmor Profile
+
+An AppArmor profile (`clamguard.apparmor`) is included and automatically
+installed to `/etc/apparmor.d/clamguard` by the `.deb`/`.rpm` packages and
+`install.sh`. It confines Clamguard by blocking all non-essential Linux
+capabilities, all IP/external network access, and child process execution,
+while permitting full filesystem read/write (`/** rwk,`) required for
+on-access scanning, quarantining, and unlinking infected files.
 
 ---
 

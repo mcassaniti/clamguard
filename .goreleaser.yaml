@@ -30,7 +30,9 @@ archives:
     files:
       - README.md
       - clamguard.service
+      - clamguard.apparmor
       - install.sh
+      - setup-clamav.sh
 
 nfpms:
   - id: packages
@@ -47,6 +49,11 @@ nfpms:
     contents:
       - src: packaging/clamguard.service
         dst: /usr/lib/systemd/system/clamguard.service
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: clamguard.apparmor
+        dst: /etc/apparmor.d/clamguard
         type: config|noreplace
         file_info:
           mode: 0644

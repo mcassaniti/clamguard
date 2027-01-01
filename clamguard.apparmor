@@ -1,0 +1,71 @@
+# vim:syntax=apparmor
+# AppArmor profile for Clamguard (ClamAV On-Access Scanner)
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile clamguard /usr/{,local/}bin/clamguard flags=(attach_disconnected) {
+  include <abstractions/base>
+
+  # Only allow capabilities strictly required for Fanotify on-access scanning,
+  # quarantine/unlinking across user files, and /proc inspection for clamd PID
+  # and desktop D-Bus session discovery. All other Linux capabilities are denied.
+  capability sys_admin,
+  capability dac_read_search,
+  capability dac_override,
+  capability fowner,
+  capability sys_ptrace,
+
+  # Only allow local Unix domain sockets (clamd socket, systemd notify socket,
+  # and D-Bus session/system sockets). All other network access is denied by
+  # default.
+  network unix stream,
+  network unix dgram,
+
+  # Allow reading /proc/<pid>/environ and /proc/<pid>/comm for D-Bus discovery
+  # and clamd PID lookup.
+  ptrace (read),
+
+  # Allow Go runtime self-signals (e.g. SIGURG preemption) and systemd signals.
+  signal (send, receive) peer=clamguard,
+  signal (receive) set=(term, int, hup, quit, kill),
+
+  # Local Unix sockets for clamd (SCM_RIGHTS), systemd sd_notify, and D-Bus.
+  unix (send, receive, connect) type=stream,
+  unix (send, receive, connect) type=dgram,
+
+  # Desktop quarantine notifications over D-Bus.
+  dbus (send)
+       bus=session
+       path=/org/freedesktop/DBus
+       interface=org.freedesktop.DBus,
+  dbus (send)
+       bus=session
+       path=/org/freedesktop/Notifications
+       interface=org.freedesktop.Notifications
+       member=Notify,
+  dbus (send)
+       bus=system
+       path=/org/freedesktop/DBus
+       interface=org.freedesktop.DBus,
+  dbus (send)
+       bus=system
+       path=/org/freedesktop/Notifications
+       interface=org.freedesktop.Notifications
+       member=Notify,
+
+  /usr/{,local/}bin/clamguard mr,
+
+  # Clamguard is a system-wide on-access scanner and quarantine daemon. It
+  # requires full filesystem read/write access (/** rwk,) to inspect arbitrary
+  # files under the watched mount tree, copy infected files to quarantine,
+  # chmod 000 on quarantined copies, and unlink original threat files from any
+  # location. Execute permissions are intentionally omitted to block spawning
+  # child processes.
+  / r,
+  /** rwk,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/clamguard>
+}

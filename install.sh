@@ -31,8 +31,10 @@ log_error() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_NAME="clamguard"
 SERVICE_NAME="clamguard.service"
+APPARMOR_NAME="clamguard.apparmor"
 INSTALL_BIN_PATH="/usr/local/bin/${BIN_NAME}"
 INSTALL_SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}"
+INSTALL_APPARMOR_PATH="/etc/apparmor.d/${BIN_NAME}"
 
 # 1. Require root / sudo
 if [ "$EUID" -ne 0 ]; then
@@ -58,12 +60,22 @@ else
     exit 1
 fi
 
-# 4. Reload systemd daemon
+# 4. Install AppArmor profile if AppArmor is present
+if [ -f "${SCRIPT_DIR}/${APPARMOR_NAME}" ] && [ -d "/etc/apparmor.d" ]; then
+    log_info "Installing AppArmor profile to ${INSTALL_APPARMOR_PATH}..."
+    install -m 644 "${SCRIPT_DIR}/${APPARMOR_NAME}" "${INSTALL_APPARMOR_PATH}"
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+        apparmor_parser -r -T -W "${INSTALL_APPARMOR_PATH}" || log_warn "Failed to load AppArmor profile."
+    fi
+    log_pass "Installed AppArmor profile."
+fi
+
+# 5. Reload systemd daemon
 log_info "Reloading systemd daemon..."
 systemctl daemon-reload
 log_pass "Systemd reloaded."
 
-# 5. Check ClamAV status
+# 6. Check ClamAV status
 echo ""
 log_info "Checking ClamAV service status..."
 CLAMD_FOUND=0
