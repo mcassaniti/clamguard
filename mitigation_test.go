@@ -93,3 +93,29 @@ func TestQuarantineAndMitigateAlreadyUnlinked(t *testing.T) {
 		t.Fatalf("quarantined content mismatch: got %q, expected %q", string(content), payload)
 	}
 }
+
+func TestQuarantineNotificationPersistence(t *testing.T) {
+	if notificationExpireNever != 0 {
+		t.Fatalf("expected notificationExpireNever == 0, got %d", notificationExpireNever)
+	}
+
+	hints := quarantineNotificationHints()
+
+	urgency, ok := hints["urgency"]
+	if !ok {
+		t.Fatalf("expected 'urgency' hint to be set")
+	}
+	if urgency.Value() != byte(2) {
+		t.Fatalf("expected critical urgency byte(2), got %T(%v)", urgency.Value(), urgency.Value())
+	}
+
+	resident, ok := hints["resident"]
+	if !ok || resident.Value() != true {
+		t.Fatalf("expected 'resident' hint to be true, got %v", resident)
+	}
+
+	transient, ok := hints["transient"]
+	if !ok || transient.Value() != false {
+		t.Fatalf("expected 'transient' hint to be false, got %v", transient)
+	}
+}

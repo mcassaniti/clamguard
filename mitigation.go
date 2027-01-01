@@ -86,7 +86,20 @@ func QuarantineAndMitigate(eventFd int, resolvedPath string, virusName string, q
 	return nil
 }
 
-// SendDesktopNotification connects to the session bus (with fallback options) and sends a notification.
+const (
+	notificationUrgencyCritical byte  = 2
+	notificationExpireNever     int32 = 0
+)
+
+func quarantineNotificationHints() map[string]dbus.Variant {
+	return map[string]dbus.Variant{
+		"urgency":   dbus.MakeVariant(notificationUrgencyCritical),
+		"resident":  dbus.MakeVariant(true),
+		"transient": dbus.MakeVariant(false),
+	}
+}
+
+// SendDesktopNotification connects to the session bus (with fallback options) and sends a persistent notification.
 func SendDesktopNotification(summary, body string) error {
 	addr, err := getSessionBusAddress()
 	var conn *dbus.Conn
@@ -113,14 +126,14 @@ func SendDesktopNotification(summary, body string) error {
 
 	obj := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
 	call := obj.Call("org.freedesktop.Notifications.Notify", 0,
-		"Clamguard",               // App Name
-		uint32(0),                 // Replaces ID
-		"dialog-warning",          // App Icon
-		summary,                   // Summary
-		body,                      // Body
-		[]string{},                // Actions
-		map[string]dbus.Variant{}, // Hints
-		int32(10000),              // Timeout (ms)
+		"Clamguard",                   // App Name
+		uint32(0),                     // Replaces ID
+		"dialog-warning",              // App Icon
+		summary,                       // Summary
+		body,                          // Body
+		[]string{},                    // Actions
+		quarantineNotificationHints(), // Hints (critical + persistent)
+		notificationExpireNever,       // Timeout (0 = never expire)
 	)
 	return call.Err
 }
